@@ -1,9 +1,10 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from redis import Redis
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.cache import get_redis
+from app.core.config import get_settings
 from app.core.security import create_access_token, hash_password, verify_password
 from app.db.session import get_db
 from app.models.user import User
@@ -12,9 +13,22 @@ from app.schemas.user import UserCreate, UserOut
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
-LOGIN_FAIL_PREFIX = "login_fail:"
-MAX_FAILED_LOGIN_ATTEMPTS = 5
-FAILED_LOGIN_WINDOW_SECONDS = 60
+LOGIN_FAIL_EMAIL_PREFIX = "login_fail:"
+LOGIN_FAIL_IP_PREFIX = "login_fail_ip:"
+
+
+def _register_failed_attempt(r: Redis, key: str, window_seconds: int) -> int:
+    """Count a failed attempt and make sure the key expires, in one atomic round trip.
+
+    INCR and EXPIRE run together as a single Redis transaction, so there's no gap
+    where a crash between them could leave the key with no expiry. NX keeps the
+    expiry from being pushed back on every later failure.
+    """
+    pipe = r.pipeline()
+    pipe.incr(key)
+    pipe.expire(key, window_seconds, nx=True)
+    count, _ = pipe.execute()
+    return count
 
 
 @router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)
@@ -46,29 +60,41 @@ def register(payload: UserCreate, db: Session = Depends(get_db)) -> User:
 
 @router.post("/login", response_model=Token)
 def login(
-    payload: LoginRequest, db: Session = Depends(get_db), r: Redis = Depends(get_redis)
+    payload: LoginRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    r: Redis = Depends(get_redis),
 ) -> Token:
+    settings = get_settings()
     email = payload.email.lower()
-    fail_key = f"{LOGIN_FAIL_PREFIX}{email}"
+    client_ip = request.client.host if request.client else "unknown"
 
-    attempts = r.get(fail_key)
-    if attempts is not None and int(attempts) >= MAX_FAILED_LOGIN_ATTEMPTS:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Too many failed login attempts. Try again later.",
-        )
+    email_key = f"{LOGIN_FAIL_EMAIL_PREFIX}{email}"
+    ip_key = f"{LOGIN_FAIL_IP_PREFIX}{client_ip}"
+
+    too_many_requests = HTTPException(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        detail="Too many failed login attempts. Try again later.",
+    )
+
+    email_attempts = r.get(email_key)
+    if email_attempts is not None and int(email_attempts) >= settings.login_fail_max_attempts_per_email:
+        raise too_many_requests
+
+    ip_attempts = r.get(ip_key)
+    if ip_attempts is not None and int(ip_attempts) >= settings.login_fail_max_attempts_per_ip:
+        raise too_many_requests
 
     user = db.query(User).filter(User.email == email).first()
 
     if user is None or not verify_password(payload.password, user.hashed_password):
-        count = r.incr(fail_key)
-        if count == 1:
-            r.expire(fail_key, FAILED_LOGIN_WINDOW_SECONDS)
+        _register_failed_attempt(r, email_key, settings.login_fail_window_seconds)
+        _register_failed_attempt(r, ip_key, settings.login_fail_window_seconds)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password",
         )
 
-    r.delete(fail_key)
+    r.delete(email_key)
     access_token = create_access_token(subject=str(user.id))
     return Token(access_token=access_token)

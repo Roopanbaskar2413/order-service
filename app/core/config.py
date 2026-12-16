@@ -23,6 +23,10 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     jwt_expires_minutes: int = 30
 
+    login_fail_window_seconds: int = 60
+    login_fail_max_attempts_per_email: int = 5
+    login_fail_max_attempts_per_ip: int = 20
+
     @property
     def database_url(self) -> str:
         return (
