@@ -1,3 +1,4 @@
+from collections import Counter
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -31,17 +32,22 @@ def create_order(
         .all()
     }
 
+    # The same product can appear on more than one line, so check stock against the total.
+    wanted: Counter[int] = Counter()
     for item in payload.items:
-        product = products_by_id.get(item.product_id)
+        wanted[item.product_id] += item.quantity
+
+    for product_id, quantity in wanted.items():
+        product = products_by_id.get(product_id)
         if product is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Product {item.product_id} not found",
+                detail=f"Product {product_id} not found",
             )
-        if product.stock < item.quantity:
+        if product.stock < quantity:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=f"Insufficient stock for product {item.product_id}",
+                detail=f"Insufficient stock for product {product_id}",
             )
 
     order = Order(user_id=current_user.id, total_amount=Decimal("0"))

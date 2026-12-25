@@ -45,6 +45,17 @@ def test_create_order_insufficient_stock_fails(client, auth_header):
     assert unchanged["stock"] == 1
 
 
+def test_create_order_repeated_product_checks_total_quantity(client, auth_header):
+    product = _create_product(client, auth_header, price="5.00", stock=1)
+    line = {"product_id": product["id"], "quantity": 1}
+
+    response = client.post("/orders", json={"items": [line, line]}, headers=auth_header)
+    assert response.status_code == 409
+
+    unchanged = client.get(f"/products/{product['id']}").json()
+    assert unchanged["stock"] == 1
+
+
 def test_create_order_missing_product_fails(client, auth_header):
     response = client.post(
         "/orders",
