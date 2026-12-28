@@ -1,7 +1,9 @@
 import json
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from redis import Redis
+from redis.exceptions import RedisError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -13,15 +15,21 @@ from app.models.user import User
 from app.schemas.product import ProductCreate, ProductOut, ProductUpdate
 
 router = APIRouter(prefix="/products", tags=["products"])
+logger = logging.getLogger(__name__)
 
 PRODUCTS_LIST_CACHE_PATTERN = "products:list:*"
 PRODUCTS_LIST_CACHE_TTL_SECONDS = 60
 
 
 def invalidate_products_cache(r: Redis) -> None:
-    keys = list(r.scan_iter(match=PRODUCTS_LIST_CACHE_PATTERN))
-    if keys:
-        r.delete(*keys)
+    # Called after the database commit, so a Redis failure must not turn a saved
+    # change into an error. Any old entry expires by itself within the TTL.
+    try:
+        keys = list(r.scan_iter(match=PRODUCTS_LIST_CACHE_PATTERN))
+        if keys:
+            r.delete(*keys)
+    except RedisError:
+        logger.warning("Could not clear the product list cache", exc_info=True)
 
 
 @router.get("", response_model=list[ProductOut])

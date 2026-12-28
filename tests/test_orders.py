@@ -1,5 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 
+from redis.exceptions import ConnectionError as RedisConnectionError
+
 
 def _create_product(client, auth_header, **overrides):
     payload = {"name": "Widget", "price": "9.99", "stock": 10}
@@ -99,6 +101,21 @@ def test_order_clears_product_list_cache(client, auth_header):
         headers=auth_header,
     )
     assert client.get("/products").json()[0]["stock"] == 1
+
+
+def test_order_succeeds_when_redis_is_down(client, auth_header, fake_redis, monkeypatch):
+    product = _create_product(client, auth_header, stock=3)
+
+    def redis_down(*args, **kwargs):
+        raise RedisConnectionError("Redis is down")
+
+    monkeypatch.setattr(fake_redis, "scan_iter", redis_down)
+    response = client.post(
+        "/orders",
+        json={"items": [{"product_id": product["id"], "quantity": 1}]},
+        headers=auth_header,
+    )
+    assert response.status_code == 201
 
 
 def test_delete_ordered_product_returns_409(client, auth_header):
