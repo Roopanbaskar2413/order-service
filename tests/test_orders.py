@@ -89,6 +89,31 @@ def test_list_orders_only_shows_current_user(client, auth_header):
     assert bobs == []
 
 
+def test_order_clears_product_list_cache(client, auth_header):
+    product = _create_product(client, auth_header, stock=3)
+    assert client.get("/products").json()[0]["stock"] == 3
+
+    client.post(
+        "/orders",
+        json={"items": [{"product_id": product["id"], "quantity": 2}]},
+        headers=auth_header,
+    )
+    assert client.get("/products").json()[0]["stock"] == 1
+
+
+def test_delete_ordered_product_returns_409(client, auth_header):
+    product = _create_product(client, auth_header, stock=3)
+    client.post(
+        "/orders",
+        json={"items": [{"product_id": product["id"], "quantity": 1}]},
+        headers=auth_header,
+    )
+
+    response = client.delete(f"/products/{product['id']}", headers=auth_header)
+    assert response.status_code == 409
+    assert client.get(f"/products/{product['id']}").status_code == 200
+
+
 def test_two_orders_racing_for_last_item(real_db_client):
     client = real_db_client
     client.post(

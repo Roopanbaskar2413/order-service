@@ -2,9 +2,12 @@ from collections import Counter
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from redis import Redis
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
+from app.api.routes.products import invalidate_products_cache
+from app.core.cache import get_redis
 from app.db.session import get_db
 from app.models.order import Order, OrderItem
 from app.models.product import Product
@@ -19,6 +22,7 @@ def create_order(
     payload: OrderCreate,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    r: Redis = Depends(get_redis),
 ) -> Order:
     product_ids = sorted({item.product_id for item in payload.items})
 
@@ -69,6 +73,8 @@ def create_order(
 
     order.total_amount = total
     db.commit()
+    # Stock changed, so cached product lists are now out of date.
+    invalidate_products_cache(r)
     db.refresh(order)
     return order
 

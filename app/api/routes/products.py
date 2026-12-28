@@ -2,6 +2,7 @@ import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from redis import Redis
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
@@ -17,7 +18,7 @@ PRODUCTS_LIST_CACHE_PATTERN = "products:list:*"
 PRODUCTS_LIST_CACHE_TTL_SECONDS = 60
 
 
-def _invalidate_products_cache(r: Redis) -> None:
+def invalidate_products_cache(r: Redis) -> None:
     keys = list(r.scan_iter(match=PRODUCTS_LIST_CACHE_PATTERN))
     if keys:
         r.delete(*keys)
@@ -66,7 +67,7 @@ def create_product(
     db.add(product)
     db.commit()
     db.refresh(product)
-    _invalidate_products_cache(r)
+    invalidate_products_cache(r)
     return product
 
 
@@ -87,7 +88,7 @@ def update_product(
 
     db.commit()
     db.refresh(product)
-    _invalidate_products_cache(r)
+    invalidate_products_cache(r)
     return product
 
 
@@ -103,5 +104,13 @@ def delete_product(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product not found")
 
     db.delete(product)
-    db.commit()
-    _invalidate_products_cache(r)
+    try:
+        db.commit()
+    except IntegrityError:
+        # order_items points at this product (ondelete RESTRICT), so old orders keep it.
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Product is part of an order and can't be deleted",
+        )
+    invalidate_products_cache(r)
