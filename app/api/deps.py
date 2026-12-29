@@ -32,7 +32,8 @@ def get_current_user(
         raise unauthorized
 
     user = db.get(User, int(user_id))
-    if user is None:
+    # A deactivated account keeps its old tokens, so check on every request.
+    if user is None or not user.is_active:
         raise unauthorized
 
     return user
