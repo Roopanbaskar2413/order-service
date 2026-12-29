@@ -15,6 +15,7 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session, sessionmaker
 
 import app.models  # noqa: F401  (registers every table on Base.metadata)
+from app.models.user import User
 from app.core.cache import get_redis
 from app.core.config import get_settings
 from app.db.base import Base
@@ -158,3 +159,10 @@ def auth_header(client, registered_user):
     assert response.status_code == 200
     token = response.json()["access_token"]
     return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def admin_header(auth_header, db_session):
+    db_session.query(User).filter(User.email == REGISTER_PAYLOAD["email"]).update({"is_admin": True})
+    db_session.commit()
+    return auth_header

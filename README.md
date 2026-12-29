@@ -7,7 +7,7 @@ A small but production-style backend for an e-commerce shop: users, products and
 ## What it does
 
 - Users register and log in with email + password, and get back a JWT access token.
-- Anyone can browse products; only logged-in users can create, update or delete them.
+- Anyone can browse products; only admins can create, update or delete them.
 - The product list is cached in Redis for 60 seconds, and the cache is cleared whenever a product changes.
 - Logged-in users can place orders for one or more products. Stock is checked and reduced inside
   one database transaction, so two people can't both buy the last item in stock.
@@ -27,6 +27,14 @@ The API starts on http://localhost:8000. On startup it applies database migratio
 
 - Health check: http://localhost:8000/health
 - API docs: http://localhost:8000/docs
+
+## Make a user an admin
+
+New accounts are not admins. To let one manage products:
+
+```bash
+docker compose exec db psql -U orders -d orders -c "UPDATE users SET is_admin = true WHERE email = 'you@example.com';"
+```
 
 ## Run the tests
 
@@ -86,9 +94,9 @@ docker-compose.yml   # runs the API, Postgres and Redis together
 | GET    | `/users/me`     | yes           | The current user's profile                       |
 | GET    | `/products`     | no            | Paged product list (`limit`, `offset`), cached   |
 | GET    | `/products/{id}`| no            | A single product                                 |
-| POST   | `/products`     | yes           | Create a product                                 |
-| PUT    | `/products/{id}`| yes           | Replace a product                                |
-| DELETE | `/products/{id}`| yes           | Delete a product                                 |
+| POST   | `/products`     | admin          | Create a product                                 |
+| PUT    | `/products/{id}`| admin          | Replace a product                                |
+| DELETE | `/products/{id}`| admin          | Delete a product                                 |
 | POST   | `/orders`       | yes           | Place an order for one or more products          |
 | GET    | `/orders`       | yes           | List the current user's own orders               |
 
