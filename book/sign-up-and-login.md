@@ -1,0 +1,49 @@
+# Sign up and login
+
+Status: first book, written from main at 5b24eed, read but not run
+
+## In client words
+
+“I can create an account with my email and password, then sign in.”
+
+## How it works
+
+```
+sign up:  email + name + password -> email free? -> save (password hashed)
+                                        no -> 409
+
+sign in:  too many failures? -> 429
+          password right?    -> token, good for 30 minutes by default
+          wrong              -> 401, failure counted
+```
+
+- The email is stored in lowercase. The password must be 8 to 72 characters.
+- Limits: 5 failed sign-ins per email, or 20 per network address, each in 60 seconds.
+
+## Uses
+
+- **Files:** app/api/routes/auth.py, app/core/security.py, app/core/config.py, app/core/cache.py, app/schemas/auth.py, app/schemas/user.py, app/models/user.py
+- **Tables:** users
+- **Also:** Redis, for the failure counts
+
+## Recent changes
+
+- **17 Dec, dfcff1d:** added the limit per network address and made the counting safe. Reason: so one attacker can’t try many accounts.
+
+## Known problems
+
+- The README mentions only the email limit, not the address limit.
+- People sharing one office network can hit the address limit together.
+- A successful sign-in clears the email count, not the address count.
+- If Redis is down, sign-in fails with an error.
+- There is no password reset or sign out.
+- The account’s “active” flag is never checked.
+
+## A client might say
+
+These are guesses, not heard on a call.
+
+- “I can’t log in.”
+- “It says too many attempts.”
+- “It keeps logging me out.”
+- “It says my email is already registered.”
