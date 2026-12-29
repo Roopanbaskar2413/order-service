@@ -1,6 +1,6 @@
 # Sign up and login
 
-Status: first book, written from main at 5b24eed, read but not run
+Status: updated with PR #2
 
 ## In client words
 
@@ -28,6 +28,7 @@ sign in:  too many failures? -> 429
 
 ## Recent changes
 
+- **29 Dec, PR #2:** Added an admin flag to user accounts. Reason: so that one user cannot change or remove the shop's products.
 - **17 Dec, dfcff1d:** added the limit per network address and made the counting safe. Reason: so one attacker can’t try many accounts.
 
 ## Known problems
