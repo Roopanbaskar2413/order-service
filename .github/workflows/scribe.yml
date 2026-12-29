@@ -5,19 +5,27 @@ on:
     types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
+  issue_comment:
+    types: [created]        # `/scribe ...` replies on a pull request
+  workflow_dispatch:        # run by hand once to write the first book
 
 permissions:
   contents: write        # commit page edits
-  pull-requests: write   # post one comment
+  pull-requests: write   # post and update comments
   issues: read           # read a linked bug
-
-concurrency:
-  group: scribe-${{ github.event.pull_request.number || github.ref }}
 
 jobs:
   scribe:
     # Pull requests from forks get no key and can't be pushed to; they are picked up on main.
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    # Comments start a job only for `/scribe` from someone on the project.
+    if: >-
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      (github.event_name != 'issue_comment' ||
+       (github.event.issue.pull_request && startsWith(github.event.comment.body, '/scribe') &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)))
+    concurrency:
+      group: scribe-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,21 +33,16 @@ jobs:
           ref: ${{ github.event.pull_request.head.ref || github.ref }}
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
       - name: Is Scribe in this branch?
         id: here
         run: |
-          if [ -d scribe ] && [ -d book ]; then echo "yes=true" >> "$GITHUB_OUTPUT"
+          if [ -d scribe ]; then echo "yes=true" >> "$GITHUB_OUTPUT"
           else echo "::warning::This branch is older than Scribe. Merge main into it so Scribe can check it."
           fi
 
-      - name: Update the book
-        if: steps.here.outputs.yes == 'true'
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          SCRIBE_GEMINI_MODEL: ${{ vars.SCRIBE_GEMINI_MODEL }}
-        run: python -m scribe ${{ github.event_name == 'push' && 'main' || 'pr' }}
+      - if: steps.here.outputs.yes == 'true'
+        uses: ./scribe
+        with:
+          github-token: ${{ github.token }}
+          gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
+          gemini-model: ${{ vars.SCRIBE_GEMINI_MODEL }}

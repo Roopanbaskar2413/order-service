@@ -131,7 +131,7 @@ def apply_edits(page: Page, edits: list, diff: str | None) -> tuple[int, list[st
     return len(wanted), notes
 
 
-def page_prompt(page: Page, change: Change, diff: str) -> str:
+def page_prompt(page: Page, change: Change, diff: str, others: list[str] = ()) -> str:
     return f"""You keep a short, plain-words book about a software project.
 A code change may have made this page out of date. {EVERYTHING_BELOW}
 
@@ -142,6 +142,8 @@ Rules:
 - Every edit and addition needs "evidence": one + or - line copied from the diff that proves it.
 - Plain words a client would understand. No new links. Do not guess why it was changed.
 - {CLIENT_WORDS}
+- This page is about ONE feature: "{page.title}". Other features have their own pages
+  ({", ".join(others) or "none"}). Say nothing that belongs on one of those.
 - The page lines are numbered. Use the number in "line"; the "N| " is not part of the text.
 
 Answer with JSON only:
@@ -191,21 +193,96 @@ BEGIN DIFF
 END DIFF"""
 
 
-def mismatch_prompt(change: Change, diff: str) -> str:
-    return f"""Compare what the author SAYS a change does with what the code DOES.
+def review_prompt(change: Change, diff: str, pages: list[Page], new_lines: str) -> str:
+    """One second look over everything, so a whole run costs one extra model call."""
+    book = "\n".join(f"PAGE {page.path}\n{page.numbered()}" for page in pages)
+    return f"""You check the work of someone who updated a book of feature pages after a code change.
 {EVERYTHING_BELOW}
-Report only clear contradictions, such as a note saying a limit is ten while the code uses five.
-Missing detail is not a contradiction.
+In the diff only + and - lines changed.
+
+1. "fixes": lines that are now false or incomplete because of this change and were missed.
+   Look at every step diagram and every "Known problems" line. "new" empty removes a line.
+2. "inserts": a step or case this change added that a page does not mention at all.
+3. "wrong_feature": lines from NEW LINES that belong to a different feature than their page.
+4. "mismatches": clear contradictions between what the NOTE says and what the code does.
+Every fix and insert needs "evidence": one + or - line copied from the diff.
+Most changes need little. Empty lists are a good answer. {CLIENT_WORDS}
 
 Answer with JSON only:
-{{"mismatches": [{{"note_says": "...", "code_does": "...", "file": "path", "line": 12}}]}}
+{{"fixes": [{{"page": "book/x.md", "line": 12, "new": "...", "evidence": "..."}}],
+  "inserts": [{{"page": "book/x.md", "after": 12, "new": "...", "evidence": "..."}}],
+  "wrong_feature": [{{"page": "book/x.md", "line": 30}}],
+  "mismatches": [{{"note_says": "...", "code_does": "...", "file": "path", "line": 12}}]}}
 
 BEGIN NOTE
 {redact(change.note)}
 END NOTE
 BEGIN DIFF
 {redact(diff)}
-END DIFF"""
+END DIFF
+BEGIN NEW LINES
+{new_lines}
+END NEW LINES
+BEGIN BOOK
+{book}
+END BOOK"""
+
+
+def new_in(page: Page, before: str) -> set[int]:
+    """Indexes of lines this run wrote."""
+    old = set(before.split("\n"))
+    return {i for i, line in enumerate(page.text.split("\n")) if line.strip() and line not in old}
+
+
+def apply_review(page: Page, data: dict, diff: str, added: set[int]) -> list[str]:
+    """Apply one page's share of the second look. All numbers refer to the page as sent."""
+    mine = lambda key: [x for x in data.get(key) or [] if isinstance(x, dict) and x.get("page") == page.path]
+    number = lambda value: int(value) - 1 if str(value or "").isdigit() else None
+    lines, ok, notes, changes = page.text.split("\n"), page._editable(), [], {}
+    for item in mine("wrong_feature"):
+        at = number(item.get("line"))
+        if at in added:  # only ever removes what this run wrote
+            changes[at] = []
+    for item in mine("fixes"):
+        new = new_line(item.get("new"))
+        if not proven(item.get("evidence"), diff):
+            notes.append(f"not applied, nothing in the change proves it: {clean(new, 100)!r}")
+            continue
+        at = page.find(item)
+        if at is not None:
+            if new and lines[at].startswith("- ") and not new.startswith("- "):
+                new = f"- {new}"
+            changes[at] = [new] if new else []
+    for item in mine("inserts"):
+        at, new = number(item.get("after")), new_line(item.get("new"))
+        if new and at is not None and at < len(lines) and ok[at] and lines[at].strip():
+            if proven(item.get("evidence"), diff) and new.strip() not in (l.strip() for l in lines):
+                if lines[at].startswith("- ") and not new.startswith("- "):
+                    new = f"- {new}"
+                changes[at] = changes.get(at, [lines[at]]) + [new]
+    for at in sorted(changes, reverse=True):
+        lines[at : at + 1] = changes[at]
+    page.text = "\n".join(lines)
+    return notes
+
+
+def second_look(result: Result, change: Change, diff: str, pages: list[Page],
+                before: dict[str, str], ask) -> None:
+    added = {p.path: new_in(p, before[p.path]) for p in pages}
+    shown = "\n".join(
+        f"{p.path} line {i + 1}: {p.text.split(chr(10))[i]}" for p in pages for i in sorted(added[p.path])
+    )
+    data = parse(ask(review_prompt(change, diff[:MAX_DIFF_CHARS], pages, shown)))
+    for page in pages:
+        old = page.text
+        result.report += [f"`{page.path}`: {n}" for n in apply_review(page, data, diff, added[page.path])]
+        if page.text != old:
+            page.set_status(f"updated with {change.ref}")
+            result.report.append(f"`{page.path}`: corrected on the second look")
+            if page not in result.changed_pages:
+                result.changed_pages.append(page)
+    if change.note.strip():
+        result.mismatches = mismatches(data, change)
 
 
 def changed_lines(diff: str) -> int:
@@ -222,9 +299,11 @@ def commit_note(change: Change) -> str:
     return ""
 
 
-def update_page(page: Page, change: Change, diff: str, ask) -> tuple[list[str], bool]:
+def update_page(
+    page: Page, change: Change, diff: str, ask, others: list[str] = (), check_fixed: bool = True
+) -> tuple[list[str], bool]:
     """Ask the model for edits and apply the proven ones. Returns (notes, changed)."""
-    data = parse(ask(page_prompt(page, change, diff)))
+    data = parse(ask(page_prompt(page, change, diff, others)))
     before = page.text
     done, notes = apply_edits(page, data.get("edits"), diff)
 
@@ -240,7 +319,7 @@ def update_page(page: Page, change: Change, diff: str, ask) -> tuple[list[str], 
     if summary and (done or proven(data.get("evidence"), diff)):
         # A problem the change fixed must not stay listed. Asked on its own, as a
         # small model often forgets it among the other edits.
-        lines = problem_lines(page)
+        lines = problem_lines(page) if check_fixed else []
         if lines:
             fixed = parse(ask(fixed_prompt(lines, diff))).get("fixed") or []
             numbers = {line.split("|")[0] for line in lines}
@@ -260,9 +339,9 @@ def update_page(page: Page, change: Change, diff: str, ask) -> tuple[list[str], 
     return notes, page.text != before
 
 
-def find_mismatches(change: Change, diff: str, ask) -> list[str]:
+def mismatches(data: dict, change: Change) -> list[str]:
     found = []
-    for item in parse(ask(mismatch_prompt(change, diff))).get("mismatches") or []:
+    for item in data.get("mismatches") or []:
         if not isinstance(item, dict) or item.get("file") not in change.diffs:
             continue
         line = item.get("line") if isinstance(item.get("line"), int) else "?"
@@ -292,6 +371,7 @@ def run(
     if unlisted:
         result.report.append("No page lists: " + ", ".join(f"`{f}`" for f in unlisted))
 
+    seen, originals = [], {}
     for page in hit:
         relevant = {f: d for f, d in code.items() if f in page.files or f.startswith("alembic/")}
         diff = "\n".join(relevant.values())
@@ -306,7 +386,8 @@ def run(
             result.report.append(f"`{page.path}`: too big, marked not checked")
         else:
             try:
-                notes, changed = update_page(page, change, diff, ask)
+                others = [p.title for p in pages if p is not page]
+                notes, changed = update_page(page, change, diff, ask, others, check_fixed=not reviewed)
             except ModelError as error:
                 result.complete = False
                 result.failed.append(page.path)
@@ -314,6 +395,8 @@ def run(
                 if not reviewed:
                     page.set_status(status)
             else:
+                seen.append(page)
+                originals[page.path] = before
                 result.report += [f"`{page.path}`: {note}" for note in notes]
                 if changed or not reviewed:
                     page.set_status(status)
@@ -323,11 +406,10 @@ def run(
         if page.text != before:
             result.changed_pages.append(page)
 
-    if reviewed and change.note.strip():
-        diff = "\n".join(code.values())[:MAX_DIFF_CHARS]
+    if reviewed and (seen or change.note.strip()):
         try:
-            result.mismatches = find_mismatches(change, diff, ask)
+            second_look(result, change, "\n".join(code.values()), seen, originals, ask)
         except ModelError as error:
             result.complete = False
-            result.report.append(f"Note against code: could not check ({clean(error)})")
+            result.report.append(f"Second look: could not check ({clean(error)})")
     return result

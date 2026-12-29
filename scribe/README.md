@@ -18,10 +18,29 @@ lands on main without that -> pages updated and marked "not reviewed"
 - "not reviewed" and "not checked" stay until you edit the `Status:` line yourself.
 - A page you edit by hand in a pull request is left alone.
 
-## Set up
+## On the pull request
 
-In the GitHub repo: Settings, Secrets and variables, Actions, New repository secret,
-named `GEMINI_API_KEY`. To use another Gemini model, add a variable `SCRIBE_GEMINI_MODEL`.
+Scribe posts one comment with each changed place, old in red and new in green. Reply:
+
+```
+/scribe keep 2                 put back the old line of change 2 (no AI call)
+/scribe fix <what is wrong>    rewrite it, on every page that says it (1 AI call)
+/scribe ask <question>         answer from the book (1 AI call)
+```
+
+Only people with write access can give commands. Forks can't.
+
+One run costs one AI call per affected page, plus one that checks them all again.
+
+## Add it to another repository
+
+1. Copy `scribe/template.yml` to `.github/workflows/scribe.yml`. If your main branch has
+   another name, change `branches: [main]`.
+2. Add the secret `GEMINI_API_KEY` (Settings, Secrets and variables, Actions).
+3. Actions, Scribe, Run workflow. It writes the first book on the branch `scribe/first-book`
+   (one AI call to list the features, one per page). Open a pull request from it and read it.
+
+To use another Gemini model, add a variable `SCRIBE_GEMINI_MODEL`.
 
 With a free Gemini key, Google may use and read what is sent. Use a paid key for private code.
 

@@ -34,6 +34,10 @@ class Page:
     path: str
     text: str
 
+    @property
+    def title(self) -> str:
+        return self.text.split("\n", 1)[0].removeprefix("# ")
+
     def _uses(self, label: str) -> str:
         match = re.search(rf"^- \*\*{label}:\*\*(.*)$", self.text, re.MULTILINE)
         return match.group(1) if match else ""
