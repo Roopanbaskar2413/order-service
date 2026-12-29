@@ -1,0 +1,45 @@
+name: Scribe
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [main]
+
+permissions:
+  contents: write        # commit page edits
+  pull-requests: write   # post one comment
+  issues: read           # read a linked bug
+
+concurrency:
+  group: scribe-${{ github.event.pull_request.number || github.ref }}
+
+jobs:
+  scribe:
+    # Pull requests from forks get no key and can't be pushed to; they are picked up on main.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.ref || github.ref }}
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Is Scribe in this branch?
+        id: here
+        run: |
+          if [ -d scribe ] && [ -d book ]; then echo "yes=true" >> "$GITHUB_OUTPUT"
+          else echo "::warning::This branch is older than Scribe. Merge main into it so Scribe can check it."
+          fi
+
+      - name: Update the book
+        if: steps.here.outputs.yes == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SCRIBE_GEMINI_MODEL: ${{ vars.SCRIBE_GEMINI_MODEL }}
+        run: python -m scribe ${{ github.event_name == 'push' && 'main' || 'pr' }}
