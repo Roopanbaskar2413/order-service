@@ -27,7 +27,7 @@ def book(root=DATA):
 
 
 def fake_model(prompt):
-    if prompt.startswith("Compare"):
+    if "BEGIN NEW LINES" in prompt:
         return json.dumps({"mismatches": [
             {"note_says": "the limit is 10", "code_does": "uses 3", "file": AUTH, "line": 12}]})
     edits = [{"old": OLD_LIMIT, "new": NEW_LIMIT, "evidence": "+LIMIT = 3"}] if OLD_LIMIT in prompt else []
@@ -98,7 +98,7 @@ def test_pull_request_with_no_model_edits_nothing():
 
 def test_too_big_change_is_not_checked_and_never_sent_to_the_model():
     def refuse(prompt):
-        assert prompt.startswith("Compare")
+        assert "BEGIN NEW LINES" in prompt
         return '{"mismatches": []}'
 
     result = run(book(), change(diff="+x = 1\n" * 400), refuse, reviewed=True)
@@ -259,7 +259,7 @@ def test_a_page_that_failed_on_the_pull_request_is_retried_alone_on_main(repo, m
     git(work, "push", "-q", "origin", "feature")
 
     def flaky(prompt):
-        if prompt.startswith("Compare"):
+        if "BEGIN NEW LINES" in prompt:
             return fake_model(prompt)
         raise ModelError("HTTP 429")
 

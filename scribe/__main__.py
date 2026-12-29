@@ -2,6 +2,8 @@
 
   python -m scribe pr                 inside GitHub Actions, on a pull request
   python -m scribe main               inside GitHub Actions, on a push to main
+  python -m scribe comment            inside GitHub Actions, on a `/scribe ...` comment
+  python -m scribe first-book         inside GitHub Actions, run by hand
   python -m scribe local BASE [HEAD]  on your own machine; edits book/, commits nothing
 
 Solo mode, on your own laptop (see scribe/SOLO.md):
@@ -22,7 +24,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from scribe import github, solo
+from scribe import github, solo, team
 from scribe.core import IGNORED, Change, run
 from scribe.models import ask
 from scribe.pages import Page
@@ -55,12 +57,14 @@ def save(pages: list[Page]) -> None:
         Path(page.path).write_text(page.text)
 
 
-def commit_and_push(paths: list[str], message: str, branch: str, retry: bool) -> bool:
+def commit_and_push(
+    paths: list[str], message: str, branch: str, retry: bool, author: str = ""
+) -> bool:
     git("add", "--", *paths)
     if not git("status", "--porcelain", "--", *paths).strip():
         return False
     git("-c", f"user.name={github.BOT}", "-c", f"user.email={BOT_EMAIL}",
-        "commit", "-m", message, "--", *paths)
+        "commit", "-m", message, *(["--author", author] if author else []), "--", *paths)
     try:
         git("push", "origin", f"HEAD:{branch}")
     except subprocess.CalledProcessError:
@@ -125,17 +129,20 @@ def pull_request(event: dict) -> None:
         git("checkout", head, "--", *result.failed)
     result.report += [f"`{p}`: edited by hand in this pull request, left as it is" for p in by_hand]
 
-    pushed = commit_and_push(["book"], f"Scribe: update the book for PR #{number}",
+    commit_and_push(["book"], f"Scribe: update the book for PR #{number}",
                              pr["head"]["ref"], retry=False)
     final = git("rev-parse", "HEAD").strip()
 
+    found = team.changes(base, git)
     lines = [github.COMMENT_MARK, "### Scribe"]
-    if pushed:
-        lines.append("I changed the book in this pull request. Please read those lines with the code.")
+    if found:
+        lines.append(f"This pull request changes {len(found)} place(s) in the book. "
+                     "Please read them with the code.")
     lines += [f"- {line}" for line in result.report]
     if result.mismatches:
         lines += ["", "**The note and the code may disagree** (this never blocks the merge):"]
         lines += [f"- {m}" for m in result.mismatches]
+    lines += team.card_block(found)
     if result.failed:
         lines += ["", "I could not check every page. If this merges as it is, I will try those "
                       "again on main and mark them not reviewed."]
@@ -146,6 +153,10 @@ def pull_request(event: dict) -> None:
 
 
 def push_to_main(event: dict) -> None:
+    if not load_pages():
+        print("Scribe: no book yet. Run the Scribe workflow by hand to write one.")
+        return
+    branch = event.get("ref", "refs/heads/main").removeprefix("refs/heads/")
     before, after = event["before"], event["after"]
     try:
         git("merge-base", "--is-ancestor", before, after)
@@ -185,7 +196,7 @@ def push_to_main(event: dict) -> None:
         result = run(wanted, change, ask, reviewed=False, listed=listed)
         save(result.changed_pages)
         print("\n".join(result.report))
-    commit_and_push(["book"], f"Scribe: mark pages for {jobs[-1][0]} as not reviewed", "main", retry=True)
+    commit_and_push(["book"], f"Scribe: mark pages for {jobs[-1][0]} as not reviewed", branch, retry=True)
 
 
 def local(base: str, head: str = "HEAD") -> None:
@@ -201,9 +212,19 @@ def main(argv: list[str]) -> int:
         return solo.main(argv)
     if argv[:1] == ["local"] and len(argv) in (2, 3):
         local(*argv[1:])
-    elif argv in (["pr"], ["main"]):
+    elif argv in (["pr"], ["main"], ["comment"]):
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-        (pull_request if argv == ["pr"] else push_to_main)(event)
+        if argv == ["comment"]:
+            team.command(event, git, load_pages, commit_and_push)
+        elif argv == ["pr"]:
+            pull_request(event)
+        else:
+            push_to_main(event)
+    elif argv == ["first-book"]:
+        note = team.first_book(git, commit_and_push)
+        print(note)
+        if os.environ.get("GITHUB_STEP_SUMMARY"):
+            Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text(note + "\n")
     else:
         print(__doc__)
         return 2
