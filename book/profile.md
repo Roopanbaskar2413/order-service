@@ -21,7 +21,6 @@ request with token -> token valid, user exists, and user is active? -> id, email
 ## Recent changes
 
 - **29 Dec, PR #2:** Deactivated accounts are now blocked. Reason: Only admins can change products, and deactivated accounts are blocked.
-- None since the first build (17 Dec, fce2d52).
 
 ## Known problems
 

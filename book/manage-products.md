@@ -10,6 +10,7 @@ Status: updated with PR #2
 
 ```
 signed in? -> no: 401
+admin?     -> no: 403, nothing changes
 add / change  -> save -> clear the saved list
 remove        -> in any order? -> yes: 409, kept
                                -> no: deleted, list cleared

@@ -38,7 +38,7 @@ sign in:  too many failures? -> 429
 - A successful sign-in clears the email count, not the address count.
 - If Redis is down, sign-in fails with an error.
 - There is no password reset or sign out.
-- The account’s “active” flag is never checked.
+- A deactivated account can still sign in, but every request after that is refused.
 
 ## A client might say
 
