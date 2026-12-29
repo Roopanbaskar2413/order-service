@@ -1,0 +1,191 @@
+"""Run Scribe.
+
+  python -m scribe pr                 inside GitHub Actions, on a pull request
+  python -m scribe main               inside GitHub Actions, on a push to main
+  python -m scribe local BASE [HEAD]  on your own machine; edits book/, commits nothing
+
+Solo mode, on your own laptop (see scribe/SOLO.md):
+
+  python -m scribe install            puts the `scribe` command on your machine
+  scribe key [ollama [model]]         save your Gemini key, or use a local Ollama model
+  scribe start                        first book, or add the hooks to a new clone
+  scribe status | review | update
+  scribe rewrite [page]               write pages again from the current code
+  scribe merge PAGE PAGE              make one page out of two that overlap
+"""
+
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from scribe import github, solo
+from scribe.core import Change, run
+from scribe.models import ask
+from scribe.pages import Page
+
+BOOK = Path("book")
+BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
+
+
+def git(*args: str) -> str:
+    return subprocess.run(
+        ["git", *args], check=True, capture_output=True, text=True, errors="replace"
+    ).stdout
+
+
+def today() -> str:
+    return datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%-d %b")
+
+
+def diffs(base: str, head: str) -> dict[str, str]:
+    names = git("diff", "--no-renames", "--name-only", "-z", base, head).split("\0")
+    return {n: git("diff", "--no-renames", base, head, "--", n) for n in names if n}
+
+
+def load_pages() -> list[Page]:
+    return [Page(p.as_posix(), p.read_text()) for p in sorted(BOOK.glob("*.md"))]
+
+
+def save(pages: list[Page]) -> None:
+    for page in pages:
+        Path(page.path).write_text(page.text)
+
+
+def commit_and_push(paths: list[str], message: str, branch: str, retry: bool) -> bool:
+    git("add", "--", *paths)
+    if not git("status", "--porcelain", "--", *paths).strip():
+        return False
+    git("-c", f"user.name={github.BOT}", "-c", f"user.email={BOT_EMAIL}",
+        "commit", "-m", message, "--", *paths)
+    try:
+        git("push", "origin", f"HEAD:{branch}")
+    except subprocess.CalledProcessError:
+        # Someone else pushed meanwhile. On a pull request their push starts a new run,
+        # so give up. On main, put our page commit on top and try once more.
+        if not retry:
+            raise
+        git("-c", f"user.name={github.BOT}", "-c", f"user.email={BOT_EMAIL}",
+            "pull", "--rebase", "origin", branch)
+        git("push", "origin", f"HEAD:{branch}")
+    return True
+
+
+def keep_hand_edits(base: str) -> list[str]:
+    """Start each page from before the pull request, unless a person edited it in it.
+
+    Running twice on the same pull request then gives one set of edits, not two.
+    Returns the pages a person edited.
+    """
+    by_hand = []
+    for path in git("diff", "--name-only", base, "HEAD", "--", "book").split():
+        authors = git("log", "--format=%ae", f"{base}..HEAD", "--", path).split()
+        if any(author != BOT_EMAIL for author in authors):
+            by_hand.append(path)
+        elif git("ls-tree", base, "--", path).strip():
+            git("checkout", base, "--", path)
+    return by_hand
+
+
+def pull_request(event: dict) -> None:
+    pr = event["pull_request"]
+    number, head = pr["number"], git("rev-parse", "HEAD").strip()
+    base = git("merge-base", pr["base"]["sha"], head).strip()
+    note = f"{pr['title']}\n\n{pr.get('body') or ''}\n\n{git('log', '--format=%B', '--invert-grep', '--grep=^Scribe:', f'{base}..{head}')}"
+    change = Change(f"PR #{number}", today(), diffs(base, head), note, github.linked_bugs(note))
+
+    by_hand = keep_hand_edits(base)
+    pages = [p for p in load_pages() if p.path not in by_hand]
+    result = run(pages, change, ask, reviewed=True)
+    save(result.changed_pages)
+    result.report += [f"`{p}`: edited by hand in this pull request, left as it is" for p in by_hand]
+
+    pushed = commit_and_push(["book"], f"Scribe: update the book for PR #{number}",
+                             pr["head"]["ref"], retry=False)
+    final = git("rev-parse", "HEAD").strip()
+
+    lines = [github.COMMENT_MARK, "### Scribe"]
+    if pushed:
+        lines.append("I changed the book in this pull request. Please read those lines with the code.")
+    lines += [f"- {line}" for line in result.report]
+    if result.mismatches:
+        lines += ["", "**The note and the code may disagree** (this never blocks the merge):"]
+        lines += [f"- {m}" for m in result.mismatches]
+    if result.failed:
+        lines += ["", "I could not check every page. If this merges as it is, I will try those "
+                      "again on main and mark them not reviewed."]
+        lines.append(f"<!-- partial {final} {','.join(result.failed)} -->")
+    else:
+        lines.append(f"<!-- checked {final} -->")
+    github.upsert_comment(number, "\n".join(lines))
+
+
+def push_to_main(event: dict) -> None:
+    before, after = event["before"], event["after"]
+    try:
+        git("merge-base", "--is-ancestor", before, after)
+    except subprocess.CalledProcessError:  # first push or force push
+        before = git("rev-parse", f"{after}~1").strip()
+
+    # Walk main one step at a time; skip what was already checked on its pull request.
+    steps = git("rev-list", "--first-parent", "--reverse", f"{before}..{after}").split()
+    files: dict[str, str] = {}
+    notes, shas, leftovers = [], [], []
+    for sha in steps:
+        left = github.left_to_check(sha)
+        if left == set():
+            continue
+        changed = diffs(f"{sha}~1", sha)
+        message = git("log", "-1", "--format=%B", sha)
+        if left:
+            leftovers.append((sha[:7], changed, message, left))
+            continue
+        for name, diff in changed.items():
+            files[name] = files.get(name, "") + diff
+        notes.append(message)
+        shas.append(sha[:7])
+
+    jobs = [(short, changed, message, only) for short, changed, message, only in leftovers]
+    if shas:
+        jobs.append((shas[-1], files, "\n".join(notes), None))
+    if not jobs:
+        print("Scribe: everything here was checked on its pull request.")
+        return
+
+    for short, changed, message, only in jobs:
+        pages = load_pages()
+        listed = set().union(*(p.files for p in pages)) if pages else set()
+        change = Change(short, today(), changed, message, github.linked_bugs(message))
+        wanted = [p for p in pages if only is None or p.path in only]
+        result = run(wanted, change, ask, reviewed=False, listed=listed)
+        save(result.changed_pages)
+        print("\n".join(result.report))
+    commit_and_push(["book"], f"Scribe: mark pages for {jobs[-1][0]} as not reviewed", "main", retry=True)
+
+
+def local(base: str, head: str = "HEAD") -> None:
+    note = git("log", "--format=%B", f"{base}..{head}")
+    change = Change(git("rev-parse", "--short", head).strip(), today(), diffs(base, head), note)
+    result = run(load_pages(), change, ask, reviewed=True)
+    save(result.changed_pages)
+    print("\n".join(result.report + result.mismatches))
+
+
+def main(argv: list[str]) -> int:
+    if argv[:1] and argv[0] in solo.COMMANDS:
+        return solo.main(argv)
+    if argv[:1] == ["local"] and len(argv) in (2, 3):
+        local(*argv[1:])
+    elif argv in (["pr"], ["main"]):
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+        (pull_request if argv == ["pr"] else push_to_main)(event)
+    else:
+        print(__doc__)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
