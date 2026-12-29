@@ -7,7 +7,7 @@ from redis.exceptions import RedisError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import require_admin
 from app.core.cache import get_redis
 from app.db.session import get_db
 from app.models.product import Product
@@ -68,7 +68,7 @@ def get_product(product_id: int, db: Session = Depends(get_db)) -> Product:
 def create_product(
     payload: ProductCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_admin),
     r: Redis = Depends(get_redis),
 ) -> Product:
     product = Product(**payload.model_dump())
@@ -84,7 +84,7 @@ def update_product(
     product_id: int,
     payload: ProductUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_admin),
     r: Redis = Depends(get_redis),
 ) -> Product:
     product = db.get(Product, product_id)
@@ -104,7 +104,7 @@ def update_product(
 def delete_product(
     product_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_admin),
     r: Redis = Depends(get_redis),
 ) -> None:
     product = db.get(Product, product_id)

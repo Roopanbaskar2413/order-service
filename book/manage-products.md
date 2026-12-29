@@ -1,15 +1,16 @@
 # Manage products
 
-Status: first book, written from main at 5b24eed, read but not run
+Status: updated with PR #2
 
 ## In client words
 
-“A signed-in person can add, change and remove products.”
+“An admin can add, change and remove products.”
 
 ## How it works
 
 ```
 signed in? -> no: 401
+admin?     -> no: 403, nothing changes
 add / change  -> save -> clear the saved list
 remove        -> in any order? -> yes: 409, kept
                                -> no: deleted, list cleared
@@ -25,13 +26,13 @@ remove        -> in any order? -> yes: 409, kept
 
 ## Recent changes
 
+- **29 Dec, PR #2:** Only admins can now add, edit, or delete products, and deactivated accounts are blocked. Reason: so that one user cannot change or remove the shop's products.
 - **29 Dec, 5b24eed:** a change without a description now keeps the old one. Commit note: "Keep description when an update leaves it out".
 - **29 Dec, 20ee89a:** removing an ordered product now returns 409 with a clear message.
 - **29 Dec, 7ef4c67:** if Redis can’t clear the list, the save still succeeds.
 
 ## Known problems
 
-- Any signed-in user can change or remove any product. There is no admin role.
 - A change sends the stock too. An edit made from an old screen can undo recent sales.
 - A product that has been ordered can’t be removed, or hidden.
 

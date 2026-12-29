@@ -14,14 +14,16 @@ from scribe.models import ModelError
 from scribe.pages import Page, affected
 
 ROOT = Path(__file__).resolve().parents[2]
+# A frozen copy of the pages: the real ones change whenever Scribe updates them.
+DATA = Path(__file__).resolve().parent / "data"
 OLD_LIMIT = "- Limits: 5 failed sign-ins per email, or 20 per network address, each in 60 seconds."
 NEW_LIMIT = "- Limits: 3 failed sign-ins per email, or 20 per network address, each in 60 seconds."
 AUTH = "app/api/routes/auth.py"
 DIFF = "--- a\n+++ b\n-LIMIT = 5\n+LIMIT = 3\n"
 
 
-def book():
-    return [Page(p.relative_to(ROOT).as_posix(), p.read_text()) for p in sorted((ROOT / "book").glob("*.md"))]
+def book(root=DATA):
+    return [Page(p.relative_to(root).as_posix(), p.read_text()) for p in sorted((root / "book").glob("*.md"))]
 
 
 def fake_model(prompt):
@@ -44,8 +46,8 @@ def change(diff=DIFF, note="Lower the limit to stop password guessing"):
 
 
 def test_every_page_lists_files_that_exist():
-    pages = book()
-    assert len(pages) == 6
+    pages = book(ROOT)
+    assert pages
     for page in pages:
         assert page.files and page.tables and page.status
         assert not [f for f in page.files if not (ROOT / f).exists()], page.path
@@ -177,8 +179,8 @@ def repo(tmp_path, monkeypatch):
     origin, work = tmp_path / "origin.git", tmp_path / "work"
     git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     git(tmp_path, "clone", "-q", str(origin), str(work))
-    for name in ("book", "app"):
-        shutil.copytree(ROOT / name, work / name, ignore=shutil.ignore_patterns("__pycache__"))
+    for source, name in ((DATA / "book", "book"), (ROOT / "app", "app")):
+        shutil.copytree(source, work / name, ignore=shutil.ignore_patterns("__pycache__"))
     git(work, "config", "user.name", "Dev")
     git(work, "config", "user.email", "dev@example.com")
     git(work, "checkout", "-qb", "main")
@@ -277,3 +279,31 @@ def test_a_page_that_failed_on_the_pull_request_is_retried_alone_on_main(repo, m
     page = git(work, "show", "origin/main:book/sign-up-and-login.md")
     assert NEW_LIMIT in page and "Status: not reviewed" in page
     assert all("# Sign up and login" in p for p in asked if "BEGIN PAGE" in p)
+
+
+def test_a_push_that_leaves_the_code_alone_is_not_read_again(repo, monkeypatch):
+    work, fake = repo
+    git(work, "checkout", "-qb", "feature")
+    lower_the_limit(work)
+    git(work, "push", "-q", "origin", "feature")
+    cli.pull_request(pr_event(work))
+    page = work / "book/sign-up-and-login.md"
+    page.write_text(page.read_text() + "\n")
+    git(work, "commit", "-qam", "tidy the page")
+    monkeypatch.setattr(cli, "ask", broken_model)
+    cli.pull_request(dict(pr_event(work), action="synchronize"))
+    assert NEW_LIMIT in page.read_text()
+    assert f"<!-- checked {git(work, 'rev-parse', 'HEAD')} -->" in fake.comments[0]["body"]
+
+
+def test_a_failed_rerun_keeps_the_earlier_update(repo, monkeypatch):
+    work, fake = repo
+    git(work, "checkout", "-qb", "feature")
+    lower_the_limit(work)
+    git(work, "push", "-q", "origin", "feature")
+    cli.pull_request(pr_event(work))
+    head = git(work, "rev-parse", "HEAD")
+    monkeypatch.setattr(cli, "ask", broken_model)
+    cli.pull_request(pr_event(work))
+    assert git(work, "rev-parse", "HEAD") == head
+    assert NEW_LIMIT in (work / "book/sign-up-and-login.md").read_text()

@@ -1,6 +1,6 @@
 # Sign up and login
 
-Status: first book, written from main at 5b24eed, read but not run
+Status: updated with PR #2
 
 ## In client words
 
@@ -28,6 +28,7 @@ sign in:  too many failures? -> 429
 
 ## Recent changes
 
+- **29 Dec, PR #2:** Added an admin flag to user accounts. Reason: so that one user cannot change or remove the shop's products.
 - **17 Dec, dfcff1d:** added the limit per network address and made the counting safe. Reason: so one attacker can’t try many accounts.
 
 ## Known problems
@@ -37,7 +38,7 @@ sign in:  too many failures? -> 429
 - A successful sign-in clears the email count, not the address count.
 - If Redis is down, sign-in fails with an error.
 - There is no password reset or sign out.
-- The account’s “active” flag is never checked.
+- A deactivated account can still sign in, but every request after that is refused.
 
 ## A client might say
 

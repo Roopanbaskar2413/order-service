@@ -16,13 +16,14 @@ Solo mode, on your own laptop (see scribe/SOLO.md):
 
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from scribe import github, solo
-from scribe.core import Change, run
+from scribe.core import IGNORED, Change, run
 from scribe.models import ask
 from scribe.pages import Page
 
@@ -89,9 +90,29 @@ def keep_hand_edits(base: str) -> list[str]:
     return by_hand
 
 
+def only_book_or_tests_changed(number: int, head: str) -> bool:
+    """Was the code already checked, with nothing but the book or tests pushed since?"""
+    comment = github.scribe_comment(number)
+    checked = comment and re.search(r"<!-- checked (\w+) -->", comment["body"])
+    if not checked:
+        return False
+    try:
+        git("merge-base", "--is-ancestor", checked.group(1), head)
+    except subprocess.CalledProcessError:
+        return False
+    if any(not name.startswith(IGNORED) for name in diffs(checked.group(1), head)):
+        return False
+    body = comment["body"].replace(checked.group(0), f"<!-- checked {head} -->")
+    github.upsert_comment(number, body)
+    return True
+
+
 def pull_request(event: dict) -> None:
     pr = event["pull_request"]
     number, head = pr["number"], git("rev-parse", "HEAD").strip()
+    if event.get("action") == "synchronize" and only_book_or_tests_changed(number, head):
+        print("Scribe: the code is as it was last checked.")
+        return
     base = git("merge-base", pr["base"]["sha"], head).strip()
     note = f"{pr['title']}\n\n{pr.get('body') or ''}\n\n{git('log', '--format=%B', '--invert-grep', '--grep=^Scribe:', f'{base}..{head}')}"
     change = Change(f"PR #{number}", today(), diffs(base, head), note, github.linked_bugs(note))
@@ -100,6 +121,8 @@ def pull_request(event: dict) -> None:
     pages = [p for p in load_pages() if p.path not in by_hand]
     result = run(pages, change, ask, reviewed=True)
     save(result.changed_pages)
+    if result.failed:  # keep what an earlier run wrote rather than going back to the old page
+        git("checkout", head, "--", *result.failed)
     result.report += [f"`{p}`: edited by hand in this pull request, left as it is" for p in by_hand]
 
     pushed = commit_and_push(["book"], f"Scribe: update the book for PR #{number}",

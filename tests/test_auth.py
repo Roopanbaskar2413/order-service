@@ -1,3 +1,6 @@
+from app.models.user import User
+
+
 def test_register_success(client):
     response = client.post(
         "/auth/register",
@@ -53,4 +56,12 @@ def test_me_without_token_fails(client):
 
 def test_me_with_bad_token_fails(client):
     response = client.get("/users/me", headers={"Authorization": "Bearer not-a-real-token"})
+    assert response.status_code == 401
+
+
+def test_deactivated_user_is_rejected(client, auth_header, db_session):
+    db_session.query(User).filter(User.email == "alice@example.com").update({"is_active": False})
+    db_session.commit()
+
+    response = client.get("/users/me", headers=auth_header)
     assert response.status_code == 401

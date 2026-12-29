@@ -32,7 +32,15 @@ def get_current_user(
         raise unauthorized
 
     user = db.get(User, int(user_id))
-    if user is None:
+    # A deactivated account keeps its old tokens, so check on every request.
+    if user is None or not user.is_active:
         raise unauthorized
 
     return user
+
+
+def require_admin(current_user: User = Depends(get_current_user)) -> User:
+    """Only admins may change the product catalogue."""
+    if not current_user.is_admin:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
+    return current_user

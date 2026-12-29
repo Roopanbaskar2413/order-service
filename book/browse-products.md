@@ -1,6 +1,6 @@
 # Browse products
 
-Status: first book, written from main at 5b24eed, read but not run
+Status: updated with PR #2
 
 ## In client words
 
@@ -25,6 +25,7 @@ one item: read database directly -> not there: 404
 
 ## Recent changes
 
+- **29 Dec, PR #2:** Only administrators can change products, and deactivated accounts are blocked. Reason: so that one user cannot change or remove the shop's products.
 - **29 Dec, 20ee89a:** an order now clears the saved list, so stock shows correctly.
 - **29 Dec, 7ef4c67:** if Redis can’t clear the list, the save still succeeds.
 

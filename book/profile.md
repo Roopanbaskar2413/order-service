@@ -1,6 +1,6 @@
 # Profile
 
-Status: first book, written from main at 5b24eed, read but not run
+Status: updated with PR #2
 
 ## In client words
 
@@ -9,7 +9,7 @@ Status: first book, written from main at 5b24eed, read but not run
 ## How it works
 
 ```
-request with token -> token valid and user exists? -> id, email, name
+request with token -> token valid, user exists, and user is active? -> id, email, name
                                 no -> 401
 ```
 
@@ -20,7 +20,7 @@ request with token -> token valid and user exists? -> id, email, name
 
 ## Recent changes
 
-- None since the first build (17 Dec, fce2d52).
+- **29 Dec, PR #2:** Deactivated accounts are now blocked. Reason: Only admins can change products, and deactivated accounts are blocked.
 
 ## Known problems
 
