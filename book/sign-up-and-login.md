@@ -1,6 +1,6 @@
 # Sign up and login
 
-Status: updated with PR #2
+Status: updated with PR #5
 
 ## In client words
 
@@ -13,7 +13,7 @@ sign up:  email + name + password -> email free? -> save (password hashed)
                                         no -> 409
 
 sign in:  too many failures? -> 429
-          password right?    -> token, good for 30 minutes by default
+          password right?    -> token, good for 15 minutes by default
           wrong              -> 401, failure counted
 ```
 
@@ -22,12 +22,13 @@ sign in:  too many failures? -> 429
 
 ## Uses
 
-- **Files:** app/api/routes/auth.py, app/core/security.py, app/core/config.py, app/core/cache.py, app/schemas/auth.py, app/schemas/user.py, app/models/user.py
+- **Files:** app/api/routes/auth.py, app/core/security.py, app/core/config.py, app/core/cache.py, app/schemas/auth.py, app/schemas/user.py, app/models/user.py, app/core/lifetimes.py
 - **Tables:** users
 - **Also:** Redis, for the failure counts
 
 ## Recent changes
 
+- **31 Dec, PR #5:** Sign-ins now last for 15 minutes by default instead of 30. Reason: Shorter sign-ins, so that a stolen token stops working sooner.
 - **29 Dec, PR #2:** Added an admin flag to user accounts. Reason: so that one user cannot change or remove the shop's products.
 - **17 Dec, dfcff1d:** added the limit per network address and made the counting safe. Reason: so one attacker can’t try many accounts.
 
