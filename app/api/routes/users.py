@@ -52,3 +52,11 @@ def reactivate_user(
     current_user: User = Depends(require_admin),
 ) -> User:
     return _set_active(db, _find_user(db, payload.email), True)
+
+
+@router.get("/deactivated", response_model=list[AdminUserOut])
+def list_deactivated(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> list[User]:
+    return db.query(User).filter(User.is_active.is_(False)).order_by(User.id).all()
