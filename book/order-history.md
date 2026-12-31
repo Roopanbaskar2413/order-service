@@ -1,6 +1,6 @@
 # Order history
 
-Status: not reviewed (changed on main, 0a81ad2)
+Status: reviewed 31 Dec
 
 ## In client words
 
@@ -14,6 +14,7 @@ signed in? -> no: 401
 ```
 
 - Each item shows the price paid at the time, not today’s price.
+- A deactivated account is refused.
 
 ## Uses
 

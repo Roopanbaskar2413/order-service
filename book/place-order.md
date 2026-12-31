@@ -1,6 +1,6 @@
 # Place order
 
-Status: not reviewed (changed on main, 0a81ad2)
+Status: reviewed 31 Dec
 
 ## In client words
 
@@ -15,6 +15,7 @@ lock the products -> exist? no: 404
                   -> clear the saved product list
 ```
 
+- You must be signed in with an active account.
 - It is all or nothing: if one item fails, no order is made.
 - The lock stops two buyers both getting the last item.
 

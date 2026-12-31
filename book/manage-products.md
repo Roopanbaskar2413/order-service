@@ -1,6 +1,6 @@
 # Manage products
 
-Status: not reviewed (changed on main, 0a81ad2)
+Status: reviewed 31 Dec
 
 ## In client words
 
