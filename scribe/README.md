@@ -17,6 +17,9 @@ lands on main without that -> pages updated and marked "not reviewed"
 - A branch older than Scribe needs `main` merged into it first.
 - "not reviewed" and "not checked" stay until you edit the `Status:` line yourself.
 - A page you edit by hand in a pull request is left alone.
+- **Nothing is dropped quietly.** Each new function, route or refusal, and each other changed
+  place, that no written line quotes goes into `book/to-check/` and the pull request comment.
+  A history line alone does not count. The list is made from the diff, not by the model.
 
 ## On the pull request
 
@@ -24,7 +27,8 @@ Scribe posts one comment with each changed place, old in red and new in green. R
 
 ```
 /scribe keep 2                 put back the old line of change 2 (no AI call)
-/scribe fix <what is wrong>    rewrite it, on every page that says it (1 AI call)
+/scribe fix <what is wrong>    rewrite it, or add what is missing (1 AI call)
+/scribe done 2                 tick item 2 of "Not in the book", or `done all` (no AI call)
 /scribe ask <question>         answer from the book (1 AI call)
 ```
 
@@ -34,15 +38,10 @@ One run costs one AI call per affected page, plus one that checks them all again
 
 ## Add it to another repository
 
-1. Copy `scribe/template.yml` to `.github/workflows/scribe.yml`. If your main branch has
-   another name, change `branches: [main]`.
-2. Add the secret `GEMINI_API_KEY` (Settings, Secrets and variables, Actions).
-3. Actions, Scribe, Run workflow. It writes the first book on the branch `scribe/first-book`
-   (one AI call to list the features, one per page). Open a pull request from it and read it.
+See [SETUP.md](SETUP.md). The repository gets its own copy of `scribe/`, so it needs nothing
+from this one.
 
 To use another Gemini model, add a variable `SCRIBE_GEMINI_MODEL`.
-
-With a free Gemini key, Google may use and read what is sent. Use a paid key for private code.
 
 ## Backup model on your own machine
 

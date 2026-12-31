@@ -20,13 +20,14 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from scribe import models
+from scribe import models, tocheck
+from scribe.coverage import CODE, PRIVATE, SKIP_DIRS, TEST_FILE
 from scribe.links import with_imports
 from scribe.core import (
     CLIENT_WORDS, EVERYTHING_BELOW, JARGON, Change, apply_edits, clean, new_line, parse, redact, run,
 )
 from scribe.models import ModelError
-from scribe.pages import STATUS, STICKY, Page, alike, plain
+from scribe.pages import SECTIONS, STATUS, STICKY, Page, alike, plain
 
 COMMANDS = ("install", "key", "start", "status", "review", "update", "rewrite", "merge", "hook")
 HOOKS = ("pre-push", "post-merge", "post-rewrite")
@@ -34,12 +35,6 @@ MARK = "# added by scribe"
 ask = models.ask  # tests swap this for a fake
 
 IGNORED = (".github/", ".gitignore", "README.md")
-# Never read or send these.
-PRIVATE = re.compile(r"(^|/)(\.env[^/]*|[^/]*\.(pem|key|p12|pfx)|[^/]*(secret|credential)[^/]*)$", re.I)
-CODE = re.compile(
-    r"\.(py|js|jsx|ts|tsx|go|java|kt|rb|rs|php|cs|swift|scala|c|h|cpp|sql|vue|svelte|html)$"
-)
-SKIP_DIRS = re.compile(r"(^|/)(node_modules|vendor|dist|build|\.venv|venv|tests?|scratch|__pycache__)/")
 MAX_FILE_CHARS = 20_000
 MAX_PAGE_CHARS = 60_000
 ANSWER_SECONDS = 90
@@ -393,7 +388,23 @@ def review(book: Book, seconds: int | None = None) -> None:
             book.state["pending"].pop(name, None)
         book.save()
     book.save()
+    if seconds is None and not stopped:
+        check_gaps(book)
     print(f"\nReview done: {approved} approved, {len(book.state['pending'])} left for later.")
+    if book.state.get("gaps"):
+        print(f"{len(book.state['gaps'])} change(s) not in the book are still open.")
+
+
+def check_gaps(book: Book) -> None:
+    """What no page took in. Each stays until you say you have read it."""
+    for item in list(book.state.get("gaps", [])):
+        reply = answer(f"\nNot in the book ({item['ref']}): {item['body']}\n"
+                       "yes = I have read it / Enter for later: ")
+        if reply is None:
+            break
+        if reply.lower() in ("y", "yes"):
+            book.state["gaps"].remove(item)
+            book.save()
 
 
 def revise(path: Path, correction: str, before: str = "") -> None:
@@ -407,9 +418,11 @@ def revise(path: Path, correction: str, before: str = "") -> None:
 {EVERYTHING_BELOW}
 Fix only what the engineer's correction says. The page lines are numbered: give the number
 of each line to change. The "N| " is not part of the text.
+If the correction says something is missing, add it in "additions".
 To put back lines from REMOVED LINES, give their numbers in "restore".
 Answer with JSON only:
-{{"edits": [{{"line": 12, "new": "replacement, or empty to remove"}}], "restore": []}}
+{{"edits": [{{"line": 12, "new": "replacement, or empty to remove"}}],
+  "additions": [{{"section": "one of {SECTIONS}", "line": "text without the dash"}}], "restore": []}}
 
 BEGIN CORRECTION
 {redact(correction)}
@@ -420,6 +433,9 @@ END PAGE{removed}"""))
     done, _ = apply_edits(page, data.get("edits"), None)
     numbers = [int(n) for n in data.get("restore") or [] if str(n).isdigit()]
     back = [gone[n - 1] for n in numbers if 0 < n <= len(gone)]
+    missing = data.get("additions") if isinstance(data.get("additions"), list) else []
+    done += sum(page.add_bullet(str(a.get("section")), clean(a.get("line"))) for a in missing
+                if isinstance(a, dict) and a.get("section") != "Recent changes" and clean(a.get("line")))
     if not done and not back:
         raise ModelError("it did not say which line to change")
     lines = page.text.split("\n")
@@ -486,18 +502,23 @@ def read_changes(book: Book, target: str = "HEAD") -> bool:
         return True
     pages = book.pages()
     listed = set().union(*(p.files for p in pages)) if pages else set()
-    groups: dict[str, list[Page]] = {}
+    groups: dict[str, list[Page]] = {base: []} if pages else {}
     for page in pages:
         groups.setdefault(behind.get(Path(page.path).name, base), []).append(page)
+    older = set().union(set(), *(p.files for start, group in groups.items() if start != base for p in group))
 
-    short, updated, failed = target[:7], 0, {}
+    short, updated, failed, found = target[:7], 0, {}, []
     for start, group in groups.items():
-        if start == target or not git("rev-parse", "--verify", "-q", f"{start}^{{commit}}", check=False):
+        if start == target:
+            continue
+        if not git("rev-parse", "--verify", "-q", f"{start}^{{commit}}", check=False):
+            names = ", ".join(Path(p.path).name for p in group)
+            found.append(f"{names or 'the changes'}: could not be compared, commit {start[:7]} is gone here")
             continue
         names = git("diff", "--no-renames", "--name-only", "-z", start, target).split("\0")
-        diffs = {
-            n: git("diff", "--no-renames", start, target, "--", n)
-            for n in names if n and not PRIVATE.search(n)
+        diffs = {  # a secrets file is named as not sent; its content is never read
+            n: "" if PRIVATE.search(n) else git("diff", "--no-renames", start, target, "--", n)
+            for n in names if n
         }
         change = Change(short, today(), diffs, git("log", "--format=%B", f"{start}..{target}"),
                         commits=commit_notes(start, target))
@@ -505,10 +526,12 @@ def read_changes(book: Book, target: str = "HEAD") -> bool:
             Path(page.path).write_text(page.text)
             listed |= page.files
         before = {p.path: p.text for p in group}
-        result = run(group, change, ask, reviewed=False, pending="", ignored=IGNORED, listed=listed)
+        mine = set(diffs) - older if start == base else set().union(set(), *(p.files for p in group))
+        result = run(group, change, ask, reviewed=False, pending="", ignored=IGNORED + own_copy(), listed=listed,
+                     gap_files=mine)
+        found += tocheck.bodies(result.gaps, result.suggestions)
         for line in result.report:
-            if "could not check" in line or "not applied" in line or (
-                    line.startswith("No page lists") and start == base):
+            if "could not check" in line or "not applied" in line:
                 print(f"Scribe: {line.replace(str(book.pages_dir) + '/', '')}")
         for path_text in result.failed:
             failed[Path(path_text).name] = start
@@ -526,9 +549,19 @@ def read_changes(book: Book, target: str = "HEAD") -> bool:
             path.write_text(page.text)
             updated += 1
     book.state["behind"] = failed
+    waiting = book.state.setdefault("gaps", [])
+    seen = {tocheck.key(i["body"]) for i in waiting}
+    new = [b for b in dict.fromkeys(found) if tocheck.key(b) not in seen]
+    waiting += [{"date": today(), "ref": short, "body": b} for b in new]
     book.mark_read(target)
     book.save()
     print(f"Scribe: read up to {short}, {updated} page(s) to review.")
+    if new:
+        print(f"Scribe: {len(new)} change(s) are not in the book. Please check:")
+        for body in new[:10]:
+            print(f"  {body}")
+        if len(new) > 10:
+            print(f"  and {len(new) - 10} more: `scribe status`")
     if failed:
         print(f"Scribe: {len(failed)} page(s) not done yet. Run `scribe update` later.")
     return not failed
@@ -545,16 +578,39 @@ def _new_status(page: Page, short: str) -> str:
 # --- the first book ----------------------------------------------------------
 
 
+def own_copy() -> tuple[str, ...]:
+    """A repository that carries its own copy of Scribe doesn't want pages about Scribe."""
+    here = Path("scribe/tocheck.py").is_file() and Path("scribe/run.py").is_file()
+    return ("scribe/",) if here else ()
+
+
 def source_files() -> list[str]:
+    own = own_copy()
     return [
         f for f in git("ls-files", "-z").split("\0")
-        if CODE.search(f) and not SKIP_DIRS.search(f) and not PRIVATE.search(f)
+        if CODE.search(f) and not SKIP_DIRS.search(f) and not PRIVATE.search(f) and not f.startswith(own)
+        and not TEST_FILE.search(f)
         and Path(f).is_file() and not Path(f).is_symlink()
     ]
 
 
 def read_source(path: str) -> str:
     return redact(Path(path).read_text(errors="replace")[:MAX_FILE_CHARS])
+
+
+MAX_LISTED = 1500
+
+
+def in_no_page(features: list[dict], files: list[str]) -> str:
+    """One line naming the code files the first book does not cover, or ""."""
+    covered = {f for feature in features for f in with_imports(feature["files"], files)}
+    missed = [f for f in files if f not in covered]
+    if not missed:
+        return ""
+    names = ", ".join(f"`{f}`" for f in missed[:15])
+    unseen = max(len(files) - MAX_LISTED, 0)
+    return (f"{len(missed)} of {len(files)} code files are in no page, such as {names}"
+            + (f" ({unseen} were past the list's limit and never shown to the model)" if unseen else ""))
 
 
 def list_features(files: list[str]) -> list[dict]:
@@ -568,7 +624,7 @@ BEGIN README
 {readme}
 END README
 BEGIN FILES
-{chr(10).join(files[:1500])}
+{chr(10).join(files[:MAX_LISTED])}
 END FILES"""))
     features = []
     for item in data.get("features") or []:
@@ -623,11 +679,14 @@ def check_list(features: list[dict], files: list[str]) -> list[dict] | None:
 def write_page(feature: dict, commit: str, known: list[str]) -> str:
     # The model names the main files; what they call into changes the feature too.
     files = with_imports(feature["files"], known)
-    sources, size = [], 0
+    sources, size, partly = [], 0, []
     for path in files:
         text = read_source(path)
         if size + len(text) > MAX_PAGE_CHARS:
+            partly += files[files.index(path):]
             break
+        if Path(path).stat().st_size > MAX_FILE_CHARS:
+            partly.append(path)
         sources.append(f"FILE {path}\n{text}")
         size += len(text)
     data = parse(ask(f"""Write one page of a plain-words book about a software project.
@@ -683,7 +742,7 @@ Refused or fails when:
 ## Uses
 
 - **Files:** {', '.join(files)}
-- **Tables:** {tables}
+- **Tables:** {tables}{f"{chr(10)}- **Not read in full (too long):** {', '.join(partly)}" if partly else ""}
 
 ## Recent changes
 
@@ -725,6 +784,10 @@ def first_book(book: Book) -> bool:
             pages[f"{slug}.md"] = stub_page(feature, commit[:7])
     for name, text in pages.items():
         private_write(book.pages_dir / name, text)
+    missed = in_no_page(features, files)
+    if missed:
+        print(f"Scribe: {missed}.")
+        book.state["gaps"] = [{"date": today(), "ref": commit[:7], "body": missed}]
     book.mark_read(commit)
     book.state["pending"] = dict.fromkeys(pages, "")  # review shows the whole page
     book.save()
@@ -874,6 +937,8 @@ def hook(name: str, args: list[str]) -> None:
     with locked(book):
         for target in targets:
             read_changes(book, target)
+        if book.state.get("gaps"):
+            print(f"Scribe: {len(book.state['gaps'])} change(s) not in the book. Run `scribe review`.")
         if book.state["pending"]:
             review(book, ANSWER_SECONDS)
             if book.state["pending"]:
@@ -952,9 +1017,13 @@ def main(argv: list[str]) -> int:
             print(f"{len(pages)} pages, {len(waiting)} not reviewed")
             for name in waiting:
                 print(f"  {name}")
+            gaps = book.state.get("gaps", [])
+            print(f"{len(gaps)} change(s) not in the book")
+            for item in gaps:
+                print(f"  {item['ref']}: {item['body']}")
         elif command == "review":
             with locked(book):
-                if not book.state["pending"]:
+                if not book.state["pending"] and not book.state.get("gaps"):
                     print("Scribe: nothing to review.")
                 review(book)
         elif command == "rewrite":

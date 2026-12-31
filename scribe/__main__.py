@@ -24,7 +24,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from scribe import github, solo, team
+from scribe import github, solo, team, tocheck
 from scribe.core import IGNORED, Change, run
 from scribe.models import ask
 from scribe.pages import Page
@@ -86,6 +86,8 @@ def keep_hand_edits(base: str) -> list[str]:
     """
     by_hand = []
     for path in git("diff", "--name-only", base, "HEAD", "--", "book").split():
+        if path.startswith(tocheck.DIR):  # redone item by item, so ticks are kept either way
+            continue
         authors = git("log", "--format=%ae", f"{base}..HEAD", "--", path).split()
         if any(author != BOT_EMAIL for author in authors):
             by_hand.append(path)
@@ -111,6 +113,27 @@ def only_book_or_tests_changed(number: int, head: str) -> bool:
     return True
 
 
+def already_checked(number: int, head: str, pages: list[Page], result) -> list[str]:
+    """When the model fails on a rerun: files an earlier run saw, unchanged since.
+
+    Their items stay as that run left them, instead of being listed as new ones.
+    Returns those items and takes the files' new ones off `result`.
+    """
+    failed = set().union(set(), *(p.files for p in pages if p.path in result.failed))
+    comment = failed and github.scribe_comment(number)
+    seen = comment and re.search(r"<!-- (?:checked|partial) (\w+)", comment["body"])
+    if not seen:
+        return []
+    try:
+        git("merge-base", "--is-ancestor", seen.group(1), head)
+    except subprocess.CalledProcessError:
+        return []
+    same = failed - set(diffs(seen.group(1), head))
+    result.gaps = [g for g in result.gaps if g.file not in same]
+    starts = tuple(f"`{f}`" for f in same)
+    return [i["body"] for i in tocheck.of(f"PR #{number}") if i["body"].startswith(starts)]
+
+
 def pull_request(event: dict) -> None:
     pr = event["pull_request"]
     number, head = pr["number"], git("rev-parse", "HEAD").strip()
@@ -122,20 +145,25 @@ def pull_request(event: dict) -> None:
     change = Change(f"PR #{number}", today(), diffs(base, head), note, github.linked_bugs(note))
 
     by_hand = keep_hand_edits(base)
-    pages = [p for p in load_pages() if p.path not in by_hand]
+    every = load_pages()
+    pages = [p for p in every if p.path not in by_hand]
     listed_more = solo.take_on_new_files(pages, base, head)
-    result = run(pages, change, ask, reviewed=True)
+    listed = set().union(*(p.files for p in every)) if every else set()
+    result = run(pages, change, ask, reviewed=True, listed=listed)
     save(listed_more + result.changed_pages)
     if result.failed:  # keep what an earlier run wrote rather than going back to the old page
         git("checkout", head, "--", *result.failed)
     result.report += [f"`{p}`: edited by hand in this pull request, left as it is" for p in by_hand]
+    if every:
+        carried = already_checked(number, head, every, result)
+        tocheck.save(change.ref, change.date, tocheck.bodies(result.gaps, result.suggestions) + carried)
 
     commit_and_push(["book"], f"Scribe: update the book for PR #{number}",
                              pr["head"]["ref"], retry=False)
     final = git("rev-parse", "HEAD").strip()
 
     found = team.changes(base, git)
-    lines = [github.COMMENT_MARK, "### Scribe"]
+    lines = [github.COMMENT_MARK, "### Scribe", *team.gap_block(change.ref)]
     if found:
         lines.append(f"This pull request changes {len(found)} place(s) in the book. "
                      "Please read them with the code.")
@@ -202,10 +230,45 @@ def push_to_main(event: dict) -> None:
         change = Change(short, today(), changed, message, github.linked_bugs(message),
                         commits[short])
         wanted = [p for p in pages if only is None or p.path in only]
-        result = run(wanted, change, ask, reviewed=False, listed=listed)
+        # Retrying failed pages only: the other files were seen on the pull request.
+        theirs = None if only is None else set().union(set(), *(p.files for p in wanted))
+        result = run(wanted, change, ask, reviewed=False, listed=listed, gap_files=theirs)
         save(result.changed_pages)
         print("\n".join(result.report))
-    commit_and_push(["book"], f"Scribe: mark pages for {jobs[-1][0]} as not reviewed", branch, retry=True)
+        if pages:
+            tocheck.save(short, change.date, tocheck.bodies(result.gaps, result.suggestions))
+            warn(result.gaps, short)
+    save_to_main(jobs[-1][0], branch)
+
+
+def warn(gaps: list, short: str) -> None:
+    """Show what the book did not take in on the run itself, not only in its log."""
+    def safe(text: str) -> str:
+        return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+    for gap in gaps[:20]:
+        where = safe(gap.file).replace(":", "%3A").replace(",", "%2C")
+        line = f",line={gap.line}" if gap.line else ""
+        print(f"::warning file={where}{line}::Scribe, not in the book: {safe(gap.code or gap.why)}")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if gaps and summary:
+        with open(summary, "a") as handle:
+            handle.write(f"### Scribe: not in the book ({short})\n\n"
+                         + "".join(f"- {g.text()}\n" for g in gaps[:200]) + f"\nKept in {tocheck.path(short)}.\n")
+
+
+def save_to_main(short: str, branch: str) -> None:
+    try:
+        commit_and_push(["book"], f"Scribe: mark pages for {short} as not reviewed", branch, retry=True)
+    except subprocess.CalledProcessError:
+        # A protected branch takes no direct push. Keep the work on a branch of its own.
+        spare = f"scribe/book-{short}"
+        git("push", "origin", f"HEAD:refs/heads/{spare}")
+        server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+        link = f"{server}/{os.environ.get('GITHUB_REPOSITORY', '')}/compare/{branch}...{spare}?expand=1"
+        message = f"Scribe could not push to {branch}. Its book changes are on {spare}: open {link}"
+        print(f"::error::{message}")
+        raise SystemExit(message) from None
 
 
 def local(base: str, head: str = "HEAD") -> None:
@@ -214,6 +277,9 @@ def local(base: str, head: str = "HEAD") -> None:
     result = run(load_pages(), change, ask, reviewed=True)
     save(result.changed_pages)
     print("\n".join(result.report + result.mismatches))
+    if result.gaps or result.suggestions:
+        print("Not in the book, please check:")
+        print("\n".join(f"- {b}" for b in tocheck.bodies(result.gaps, result.suggestions)))
 
 
 def main(argv: list[str]) -> int:
