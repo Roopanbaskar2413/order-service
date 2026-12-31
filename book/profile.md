@@ -13,6 +13,8 @@ request with token -> token valid, user exists, and user is active? -> id, email
                                 no -> 401
 ```
 
+- Admins can deactivate an account by email, and reactivate it. They can't deactivate their own.
+
 ## Uses
 
 - **Files:** app/api/routes/users.py, app/api/deps.py, app/core/security.py, app/schemas/user.py, app/models/user.py
