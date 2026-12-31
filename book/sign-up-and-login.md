@@ -13,7 +13,7 @@ sign up:  email + name + password -> email free? -> save (password hashed)
                                         no -> 409
 
 sign in:  too many failures? -> 429
-          password right?    -> token, good for 30 minutes by default
+          password right?    -> token, good for 15 minutes by default
           wrong              -> 401, failure counted
 ```
 
