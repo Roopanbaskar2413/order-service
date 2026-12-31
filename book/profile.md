@@ -1,6 +1,6 @@
 # Profile
 
-Status: not reviewed (changed on main, 0a81ad2)
+Status: reviewed 31 Dec
 
 ## In client words
 
@@ -22,7 +22,8 @@ request with token -> token valid, user exists, and user is active? -> id, email
 
 ## Recent changes
 
-- **29 Dec, PR #2:** Deactivated accounts are now blocked. Reason: Only admins can change products, and deactivated accounts are blocked.
+- **31 Dec, 0a81ad2:** admins can deactivate and reactivate accounts.
+- **29 Dec, PR #2:** Deactivated accounts are now blocked.
 
 ## Known problems
 
