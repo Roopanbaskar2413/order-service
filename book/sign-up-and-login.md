@@ -1,6 +1,6 @@
 # Sign up and login
 
-Status: reviewed 31 Dec
+Status: updated with PR #6
 
 ## In client words
 
@@ -13,7 +13,7 @@ sign up:  email + name + password -> email free? -> save (password hashed)
                                         no -> 409
 
 sign in:  too many failures? -> 429
-          password right?    -> token, good for 30 minutes by default
+          password right?    -> token, good for 15 minutes by default
           wrong              -> 401, failure counted
 ```
 
@@ -28,6 +28,7 @@ sign in:  too many failures? -> 429
 
 ## Recent changes
 
+- **31 Dec, PR #6:** Sign-in tokens now last for 15 minutes by default instead of 30. Commit note: "Test, do not merge: Scribe's new to-check list on a real model".
 - **29 Dec, PR #2:** Added an admin flag to user accounts. Reason: so that one user cannot change or remove the shop's products.
 - **17 Dec, dfcff1d:** added the limit per network address and made the counting safe. Reason: so one attacker can’t try many accounts.
 

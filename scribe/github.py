@@ -51,7 +51,19 @@ def scribe_comment(pr: int) -> dict | None:
     return None
 
 
+MAX_COMMENT = 65_000  # GitHub refuses a longer one, which would lose the whole report
+
+
+def fitted(body: str) -> str:
+    if len(body) <= MAX_COMMENT:
+        return body
+    marks = "".join(re.findall(r"\n<!-- (?:checked|partial) .*?-->", body))
+    return (body[: MAX_COMMENT - 1000] + "\n```\n\nCut here, too long for a comment. "
+            "See book/to-check/ and the Files tab.\n" + marks[:900])
+
+
 def upsert_comment(pr: int, body: str) -> None:
+    body = fitted(body)
     existing = scribe_comment(pr)
     if existing:
         api("PATCH", f"issues/comments/{existing['id']}", {"body": body})

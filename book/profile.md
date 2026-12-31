@@ -1,6 +1,6 @@
 # Profile
 
-Status: reviewed 31 Dec
+Status: updated with PR #6
 
 ## In client words
 
@@ -13,7 +13,7 @@ request with token -> token valid, user exists, and user is active? -> id, email
                                 no -> 401
 ```
 
-- Admins can deactivate an account by email, and reactivate it. They can't deactivate their own.
+- Admins can deactivate an account by email, reactivate it, and see a list of deactivated accounts. They can't deactivate their own.
 
 ## Uses
 
@@ -22,6 +22,7 @@ request with token -> token valid, user exists, and user is active? -> id, email
 
 ## Recent changes
 
+- **31 Dec, PR #6:** Admins can now view a list of deactivated accounts. Commit note: "Test, do not merge: Scribe's new to-check list on a real model".
 - **31 Dec, 0a81ad2:** admins can deactivate and reactivate accounts.
 - **29 Dec, PR #2:** Deactivated accounts are now blocked.
 

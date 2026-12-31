@@ -4,8 +4,9 @@ import json
 import re
 from dataclasses import dataclass, field, replace
 
+from scribe import coverage
 from scribe.models import ModelError
-from scribe.pages import SECTIONS, Page, affected
+from scribe.pages import SECTIONS, Page, affected, plain
 
 # Above this, a change can't be shown as a few plain lines.
 MAX_CHANGED_LINES = 300
@@ -38,6 +39,20 @@ class Result:
     mismatches: list[str] = field(default_factory=list)
     complete: bool = True  # False when the model could not check something
     failed: list[str] = field(default_factory=list)  # pages the model could not do
+    gaps: list = field(default_factory=list)  # parts of the change no line quotes
+    suggestions: list[tuple[str, str]] = field(default_factory=list)  # (page, line not written)
+
+
+@dataclass
+class Trail:
+    """What one run wrote, with the code it quoted, and what it refused to write."""
+
+    used: list = field(default_factory=list)  # (page, files, quoted code, line written)
+    refused: list = field(default_factory=list)  # (page, line)
+    files: tuple = ()
+
+    def wrote(self, page: Page, evidence: object, line: str = "") -> None:
+        self.used.append((page.path, self.files, evidence, line))
 
 
 def redact(text: str) -> str:
@@ -117,7 +132,7 @@ def proven(quote: object, diff: str, signs: str = "+-") -> bool:
         if line[:1] and line[:1] in signs and line[:3] not in ("+++", "---")
     ]
     for part in str(quote or "").split("\n"):
-        part = " ".join(re.sub(r"^\s*[+-](?=\s|\w)", "", part).split())
+        part = coverage.unsigned(part)
         if len(part) >= 6 and any(part in line for line in lines):
             return True
     return False
@@ -157,7 +172,9 @@ def new_line(value: object) -> str:
     return indent + marker + clean(new.lstrip().removeprefix("- "), keep_spaces=True)
 
 
-def apply_edits(page: Page, edits: list, diff: str | None) -> tuple[int, list[str]]:
+def apply_edits(
+    page: Page, edits: list, diff: str | None, trail: Trail | None = None
+) -> tuple[int, list[str]]:
     """Apply edits to numbered lines. With a diff, each edit must quote a changed line.
 
     Also with a diff (so not a person's own correction): a line is removed only if the
@@ -173,6 +190,8 @@ def apply_edits(page: Page, edits: list, diff: str | None) -> tuple[int, list[st
         shown = clean(new or edit.get("old") or f"line {edit.get('line')}", 100)
         if diff is not None and not proven(edit.get("evidence"), diff):
             notes.append(f"not applied, nothing in the change proves it: {shown!r}")
+            if trail and new:
+                trail.refused.append((page.path, clean(new, 200)))
             continue
         at = page.find(edit)
         if at is None:
@@ -180,8 +199,12 @@ def apply_edits(page: Page, edits: list, diff: str | None) -> tuple[int, list[st
         elif diff is not None and not fits(new, sections[at], edit.get("evidence"), diff):
             kept = clean(new or page.text.split("\n")[at], 100)
             notes.append(f"not applied, {'developer words' if new else 'the change took no code out'}: {kept!r}")
+            if trail and new:
+                trail.refused.append((page.path, clean(new, 200)))
         elif new.strip() != page.text.split("\n")[at].strip():
             wanted[at] = new
+            if trail:
+                trail.wrote(page, edit.get("evidence"), new)
     for at in sorted(wanted, reverse=True):  # bottom up, so numbers stay right
         page.replace_at(at, wanted[at])
     return len(wanted), notes
@@ -296,7 +319,9 @@ def new_in(page: Page, before: str) -> set[int]:
     return {i for i, line in enumerate(page.text.split("\n")) if line.strip() and line not in old}
 
 
-def apply_review(page: Page, data: dict, diff: str, added: set[int]) -> list[str]:
+def apply_review(
+    page: Page, data: dict, diff: str, added: set[int], trail: Trail | None = None
+) -> list[str]:
     """Apply one page's share of the second look. All numbers refer to the page as sent."""
     sections = page.sections()
     mine = lambda key: [x for x in data.get(key) or [] if isinstance(x, dict) and x.get("page") == page.path]
@@ -310,6 +335,8 @@ def apply_review(page: Page, data: dict, diff: str, added: set[int]) -> list[str
         new = new_line(item.get("new"))
         if not proven(item.get("evidence"), diff):
             notes.append(f"not applied, nothing in the change proves it: {clean(new, 100)!r}")
+            if trail and new:
+                trail.refused.append((page.path, clean(new, 200)))
             continue
         at = page.find(item)
         if at is not None and not fits(new, sections[at], item.get("evidence"), diff):
@@ -318,6 +345,8 @@ def apply_review(page: Page, data: dict, diff: str, added: set[int]) -> list[str
             if new and lines[at].startswith("- ") and not new.startswith("- "):
                 new = f"- {new}"
             changes[at] = [new] if new else []
+            if trail:
+                trail.wrote(page, item.get("evidence"), new)
     for item in mine("inserts"):
         at, new = number(item.get("after")), new_line(item.get("new"))
         if new and at is not None and at < len(lines) and ok[at] and lines[at].strip():
@@ -326,6 +355,8 @@ def apply_review(page: Page, data: dict, diff: str, added: set[int]) -> list[str
                 if lines[at].startswith("- ") and not new.startswith("- "):
                     new = f"- {new}"
                 changes[at] = changes.get(at, [lines[at]]) + [new]
+                if trail:
+                    trail.wrote(page, item.get("evidence"), new)
     for at in sorted(changes, reverse=True):
         lines[at : at + 1] = changes[at]
     page.text = "\n".join(lines)
@@ -333,7 +364,7 @@ def apply_review(page: Page, data: dict, diff: str, added: set[int]) -> list[str
 
 
 def second_look(result: Result, change: Change, diff: str, pages: list[Page],
-                before: dict[str, str], ask) -> None:
+                before: dict[str, str], ask, trail: Trail | None = None) -> None:
     added = {p.path: new_in(p, before[p.path]) for p in pages}
     shown = "\n".join(
         f"{p.path} line {i + 1}: {p.text.split(chr(10))[i]}" for p in pages for i in sorted(added[p.path])
@@ -341,7 +372,7 @@ def second_look(result: Result, change: Change, diff: str, pages: list[Page],
     data = parse(ask(review_prompt(change, diff[:MAX_DIFF_CHARS], pages, shown)))
     for page in pages:
         old = page.text
-        result.report += [f"`{page.path}`: {n}" for n in apply_review(page, data, diff, added[page.path])]
+        result.report += [f"`{page.path}`: {n}" for n in apply_review(page, data, diff, added[page.path], trail)]
         if page.text != old:
             page.set_status(f"updated with {change.ref}")
             result.report.append(f"`{page.path}`: corrected on the second look")
@@ -377,7 +408,7 @@ def commit_note(change: Change) -> str:
 
 def update_page(
     page: Page, change: Change, diff: str, ask, others: list[str] = (), check_fixed: bool = True,
-    alone: bool = True,
+    alone: bool = True, trail: Trail | None = None,
 ) -> tuple[list[str], bool]:
     """Ask the model for edits and apply the proven ones. Returns (notes, changed)."""
     data = parse(ask(page_prompt(page, change, diff, others)))
@@ -391,17 +422,24 @@ def update_page(
             if at is None or sections[at] != PROBLEM_SECTION:
                 kept.append(edit)
         edits = kept
-    done, notes = apply_edits(page, edits, diff)
+    done, notes = apply_edits(page, edits, diff, trail)
 
     for item in data.get("additions") or []:
         if isinstance(item, dict) and item.get("section") != "Recent changes":
             line = clean(item.get("line"))
             if line and not proven(item.get("evidence"), diff):
                 notes.append(f"not applied, nothing in the change proves it: {line[:100]!r}")
+                if trail:
+                    trail.refused.append((page.path, line[:200]))
             elif line and item.get("section") == CLIENT_SECTION and JARGON.search(line):
                 notes.append(f"not applied, developer words: {line[:100]!r}")
+                if trail:
+                    trail.refused.append((page.path, line[:200]))
             elif line:
-                done += page.add_bullet(str(item.get("section")), line)
+                if page.add_bullet(str(item.get("section")), line):
+                    done += 1
+                    if trail:
+                        trail.wrote(page, item.get("evidence"), line)
 
     summary = clean(data.get("summary"))
     # When several pages list the changed file, a page that needed no edit gets no history
@@ -416,7 +454,7 @@ def update_page(
             apply_edits(page, [
                 {"line": f.get("line"), "new": "", "evidence": f.get("evidence")}
                 for f in fixed if isinstance(f, dict) and str(f.get("line")) in numbers
-            ], diff)
+            ], diff, trail)
         reason = quoted_reason(data.get("reason_quote"), change)
         note = commit_note(change)
         why = f'Commit note: "{note}"' if reason == "unknown" and note else f"Reason: {reason}"
@@ -445,10 +483,28 @@ def mismatches(data: dict, change: Change) -> list[str]:
 def run(
     pages: list[Page], change: Change, ask, reviewed: bool,
     pending: str = "changed on main, ", ignored: tuple = IGNORED, listed: set | None = None,
+    gap_files: set | None = None,
 ) -> Result:
     """reviewed=True on a pull request, False for a change already on main."""
     result = Result()
     code = {f: d for f, d in change.diffs.items() if not f.startswith(ignored)}
+    wanted = lambda f: gap_files is None or f in gap_files
+
+    def leave_out(files: list, why: str) -> None:
+        if files:
+            result.report.append(f"{why}: " + ", ".join(f"`{f}`" for f in files[:20])
+                                 + (f" and {len(files) - 20} more" if len(files) > 20 else ""))
+            for f in files:
+                del code[f]
+
+    private = sorted(f for f in code if coverage.PRIVATE.search(f))
+    result.gaps += [coverage.Gap(f, 0, "", coverage.NEVER_SENT) for f in private if wanted(f)]
+    leave_out(private, "Never sent to the model")
+    leave_out(sorted(f for f in code if coverage.SKIP_DIRS.search(f) or coverage.TEST_FILE.search(f)),
+              "Tests or built files, not described")
+    leave_out(sorted(f for f in code if coverage.TRANSLATIONS.search(f)), "Translations, not described")
+    leave_out(sorted(f for f in code if coverage.only_versions(f, code[f])), "Only version numbers changed in")
+    leave_out(sorted(f for f in code if coverage.NOT_BEHAVIOUR.search(f)), "Docs, images or lock files, not described")
     idle = sorted(f for f, d in code.items() if cosmetic(f, d))
     if idle:
         code = {f: d for f, d in code.items() if f not in idle}
@@ -465,7 +521,7 @@ def run(
     if unlisted:
         result.report.append("No page lists: " + ", ".join(f"`{f}`" for f in unlisted))
 
-    seen, originals = [], {}
+    seen, originals, trail = [], {}, Trail()
     for page in hit:
         relevant = {f: d for f, d in code.items() if f in page.files or f.startswith("alembic/")}
         diff = "\n".join(relevant.values())
@@ -482,8 +538,9 @@ def run(
             try:
                 others = [p.title for p in pages if p is not page]
                 alone = not any(p is not page and p.files & set(relevant) for p in hit)
+                trail.files = tuple(relevant)
                 notes, changed = update_page(
-                    page, change.about(relevant), diff, ask, others, not reviewed, alone)
+                    page, change.about(relevant), diff, ask, others, not reviewed, alone, trail)
             except ModelError as error:
                 result.complete = False
                 result.failed.append(page.path)
@@ -506,8 +563,24 @@ def run(
     # Not when a page failed: the model is most likely out of reach or over its limit.
     if (reviewed and (seen or change.note.strip())) or (not reviewed and seen and not result.failed):
         try:
-            second_look(result, change, "\n".join(code.values()), seen, originals, ask)
+            trail.files = tuple(code)
+            second_look(result, change, "\n".join(code.values()), seen, originals, ask, trail)
         except ModelError as error:
             result.complete = False
             result.report.append(f"Second look: could not check ({clean(error)})")
+    account(result, pages, {f: d for f, d in code.items() if wanted(f)}, trail)
     return result
+
+
+def account(result: Result, pages: list[Page], code: dict[str, str], trail: Trail) -> None:
+    """List what the book did not take in. Never left to the model."""
+    now = {p.path: {plain(l) for l in p.text.split("\n")} for p in pages}
+    # A quote counts only while its line is still there, on a page the model finished.
+    quotes = [
+        (files, quote) for path, files, quote, line in trail.used
+        if path not in result.failed and (not line or plain(line) in now.get(path, ()))
+    ]
+    result.gaps += coverage.uncovered(code, quotes, redact)
+    for path, line in trail.refused:
+        if plain(line) not in now.get(path, ()) and (path, line) not in result.suggestions:
+            result.suggestions.append((path, line))

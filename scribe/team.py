@@ -7,19 +7,20 @@ import os
 import re
 from pathlib import Path
 
-from scribe import github, models, solo
+from scribe import github, models, solo, tocheck
 from scribe.core import (
     CLIENT_WORDS, EVERYTHING_BELOW, apply_edits, clean, parse, redact,
 )
 from scribe.models import ModelError
-from scribe.pages import STATUS, Page
+from scribe.pages import SECTIONS, STATUS, Page
 
 ask = models.ask  # tests swap this for a fake
 MAX_CARDS = 30
 MAX_COMMAND = 1000
 HELP = """Reply on this pull request:
 - `/scribe keep 2` puts back the old line of change 2 (no AI call)
-- `/scribe fix <what is wrong>` rewrites the lines (one AI call)
+- `/scribe fix <what is wrong or missing>` rewrites or adds lines (one AI call)
+- `/scribe done 2` or `/scribe done all` ticks off what was not in the book (no AI call)
 - `/scribe ask <question>` answers from the book (one AI call)"""
 
 
@@ -27,7 +28,7 @@ def changes(base: str, git) -> list[tuple[str, int, list[str], list[str]]]:
     """Every block of lines this pull request changed in the book: (page, at, old, new)."""
     found = []
     for path in sorted(git("diff", "--name-only", base, "HEAD", "--", "book").split()):
-        if not git("ls-tree", base, "--", path).strip() or not Path(path).exists():
+        if path.startswith(tocheck.DIR) or not git("ls-tree", base, "--", path).strip() or not Path(path).exists():
             continue
         old = git("show", f"{base}:{path}").split("\n")
         new = Path(path).read_text().split("\n")
@@ -71,8 +72,10 @@ def fix(pages: list[Page], correction: str) -> list[str]:
 {EVERYTHING_BELOW}
 Fix only what the engineer's correction says, on every page where it is wrong. Do not move
 lines to pages about other features. {CLIENT_WORDS}
+If the correction says something is missing, add it on the one page it belongs to.
 The lines are numbered; the "N| " is not part of the text.
-Answer with JSON only: {{"edits": [{{"page": "book/x.md", "line": 12, "new": "or empty to remove"}}]}}
+Answer with JSON only: {{"edits": [{{"page": "book/x.md", "line": 12, "new": "or empty to remove"}}],
+  "additions": [{{"page": "book/x.md", "section": "one of {SECTIONS}", "line": "text without the dash"}}]}}
 
 BEGIN CORRECTION
 {redact(correction)}
@@ -84,10 +87,23 @@ END BOOK"""))
     for page in pages:
         mine = [e for e in data.get("edits") or [] if isinstance(e, dict) and e.get("page") == page.path]
         done, _ = apply_edits(page, mine, None)
+        done += add_lines(page, [a for a in data.get("additions") or []
+                                 if isinstance(a, dict) and a.get("page") == page.path])
         if done:
             Path(page.path).write_text(page.text)
             edited.append(page.path)
     return edited
+
+
+def add_lines(page: Page, additions: list) -> int:
+    """Lines a person said are missing."""
+    added = 0
+    for item in additions:
+        if isinstance(item, dict) and item.get("section") != "Recent changes":
+            line = clean(item.get("line"))
+            if line and f"- {line}" not in page.text.split("\n"):
+                added += page.add_bullet(str(item.get("section")), line)
+    return added
 
 
 def answer_question(pages: list[Page], question: str) -> str:
@@ -136,7 +152,7 @@ def command(event: dict, git, load_pages, commit_and_push) -> None:
     if (pr["head"]["repo"] or {}).get("full_name") != repo or pr["state"] != "open":
         say("Scribe only takes commands on open pull requests from a branch of this repository.")
         return
-    if verb not in ("keep", "fix", "ask") or not rest:
+    if verb not in ("keep", "fix", "ask", "done") or not rest:
         say(HELP)
         return
 
@@ -154,7 +170,12 @@ def command(event: dict, git, load_pages, commit_and_push) -> None:
         if verb == "ask":
             say(f"**Scribe:** {answer_question(pages, rest)}")
             return
-        if verb == "keep":
+        if verb == "done":
+            if not tocheck.tick(rest.lower(), f"PR #{number}"):
+                say("There is no open item with that number.")
+                return
+            edited = [tocheck.path(f"PR #{number}")]
+        elif verb == "keep":
             path = keep(changes(base, git), int(rest) if rest.isdigit() else 0)
             edited = [path] if path else []
         else:
@@ -173,6 +194,20 @@ def command(event: dict, git, load_pages, commit_and_push) -> None:
     say(f"Done: {', '.join(f'`{p}`' for p in edited)}. The list above is up to date.")
 
 
+def gap_block(ref: str) -> list[str]:
+    """The open items of this pull request, numbered for `/scribe done`."""
+    waiting = tocheck.waiting(ref)
+    lines = [GAPS_START]
+    if waiting:
+        lines += ["", f"**Not in the book: {len(waiting)} to check.** No line of the book quotes these. "
+                      "Add what is missing with `/scribe fix ...`, then `/scribe done N`."]
+        lines += [f"{n}. {i['body']}" for n, i in enumerate(waiting[:MAX_CARDS], 1)]
+        if len(waiting) > MAX_CARDS:
+            lines.append(f"…and {len(waiting) - MAX_CARDS} more in `{tocheck.path(ref)}`.")
+        lines.append("")
+    return [*lines, GAPS_END]
+
+
 def update_comment(number: int, base: str, git, before: str) -> None:
     """Keep the Scribe comment's report and redo its cards after a command."""
     existing = github.scribe_comment(number)
@@ -180,6 +215,9 @@ def update_comment(number: int, base: str, git, before: str) -> None:
     found = re.findall(r"<!-- (?:checked|partial) .*?-->", body)
     kept = body.split(CARDS_START)[0]
     kept = re.sub(r"<!-- (?:checked|partial) .*?-->", "", kept).rstrip()
+    block = "\n".join(gap_block(f"PR #{number}"))
+    pattern = re.compile(f"{GAPS_START}.*?{GAPS_END}", re.S)
+    kept = pattern.sub(lambda _: block, kept) if pattern.search(kept) else f"{kept}\n{block}"
     # Only the book moved. A marker for an older commit stays old, so that newer code
     # that is still waiting to be checked is not skipped.
     head = git("rev-parse", "HEAD").strip()
@@ -189,6 +227,7 @@ def update_comment(number: int, base: str, git, before: str) -> None:
 
 
 CARDS_START, CARDS_END = "<!-- cards -->", "<!-- /cards -->"
+GAPS_START, GAPS_END = "<!-- gaps -->", "<!-- /gaps -->"
 
 
 def card_block(found: list) -> list[str]:
@@ -218,8 +257,12 @@ def first_book(git, commit_and_push) -> str:
             text = solo.stub_page(feature, commit)
             failed.append(slug)
         Path(f"book/{slug}.md").write_text(text)
+    missed = solo.in_no_page(features, files)
+    if missed:
+        tocheck.save(commit, solo.today(), [missed])
     commit_and_push(["book"], "Scribe: first book", "scribe/first-book", retry=False)
     server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
     link = f"{server}/{os.environ.get('GITHUB_REPOSITORY', '')}/compare/scribe/first-book?expand=1"
     note = f"{len(features)} pages written. Open a pull request to review them: {link}"
-    return note + (f"\nNot written (the model failed): {', '.join(failed)}" if failed else "")
+    return (note + (f"\nNot written (the model failed): {', '.join(failed)}" if failed else "")
+            + (f"\n{missed}" if missed else ""))

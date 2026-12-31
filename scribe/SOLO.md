@@ -35,6 +35,8 @@ scribe rewrite [page] # write pages again (after you update Scribe itself)
 scribe merge a b      # make one page out of two that overlap
 ```
 
+- A change no page took in is listed by `scribe update`, `status` and `review` until you
+  say you have read it.
 - Scribe never blocks git. A page the model can't do is left alone and caught up later.
 - In review: `yes`, Enter (later), `-12` (undo line 12: a changed line gets its old text back),
   `+1` (put removed line 1 back), `e` (edit), or type what is wrong.

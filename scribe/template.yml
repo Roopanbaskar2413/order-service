@@ -1,4 +1,4 @@
-# Copy to .github/workflows/scribe.yml in your repository.
+# Copy to .github/workflows/scribe.yml in your repository, next to the scribe/ folder.
 name: Scribe
 
 on:
@@ -34,7 +34,15 @@ jobs:
           ref: ${{ github.event.pull_request.head.ref || github.ref }}
           fetch-depth: 0
 
-      - uses: Roopanbaskar2413/order-service/scribe@main
+      - name: Is Scribe in this branch?
+        id: here
+        run: |
+          if [ -d scribe ]; then echo "yes=true" >> "$GITHUB_OUTPUT"
+          else echo "::warning::This branch is older than Scribe. Merge main into it so Scribe can check it."
+          fi
+
+      - if: steps.here.outputs.yes == 'true'
+        uses: ./scribe
         with:
           github-token: ${{ github.token }}
           gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
