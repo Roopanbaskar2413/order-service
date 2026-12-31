@@ -8,3 +8,13 @@ class UserOut(BaseModel):
     id: int
     email: str
     full_name: str
+
+
+class AccountEmail(BaseModel):
+    """Which account an admin means."""
+
+    email: str = Field(min_length=3, max_length=255)
+
+
+class AdminUserOut(UserOut):
+    is_active: bool

@@ -8,6 +8,8 @@ A small but production-style backend for an e-commerce shop: users, products and
 
 - Users register and log in with email + password, and get back a JWT access token.
 - Anyone can browse products; only admins can create, update or delete them.
+- Admins can deactivate an account and reactivate it later. A deactivated account is refused on
+  every request that needs a login, including with a token it already had.
 - The product list is cached in Redis for 60 seconds, and the cache is cleared whenever a product changes.
 - Logged-in users can place orders for one or more products. Stock is checked and reduced inside
   one database transaction, so two people can't both buy the last item in stock.
@@ -92,6 +94,8 @@ docker-compose.yml   # runs the API, Postgres and Redis together
 | POST   | `/auth/register`| no            | Create a user account                            |
 | POST   | `/auth/login`   | no            | Log in, get back a JWT access token              |
 | GET    | `/users/me`     | yes           | The current user's profile                       |
+| POST   | `/users/deactivate` | admin      | Switch an account off, by email                  |
+| POST   | `/users/reactivate` | admin      | Switch an account back on, by email              |
 | GET    | `/products`     | no            | Paged product list (`limit`, `offset`), cached   |
 | GET    | `/products/{id}`| no            | A single product                                 |
 | POST   | `/products`     | admin          | Create a product                                 |
