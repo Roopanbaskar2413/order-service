@@ -1,6 +1,6 @@
 # Sign up and login
 
-Status: updated with PR #2
+Status: not reviewed (changed on main, 0a81ad2)
 
 ## In client words
 
