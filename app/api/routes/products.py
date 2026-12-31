@@ -32,6 +32,7 @@ def invalidate_products_cache(r: Redis) -> None:
         logger.warning("Could not clear the product list cache", exc_info=True)
 
 
+# Product endpoints: anyone can read, only admins can change.
 @router.get("", response_model=list[ProductOut])
 def list_products(
     limit: int = Query(20, ge=1, le=100),

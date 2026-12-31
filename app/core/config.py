@@ -2,6 +2,8 @@ from functools import lru_cache
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.lifetimes import SIGN_IN_MINUTES
+
 
 class Settings(BaseSettings):
     """All settings come from environment variables (or a .env file)."""
@@ -21,7 +23,7 @@ class Settings(BaseSettings):
 
     jwt_secret: str
     jwt_algorithm: str = "HS256"
-    jwt_expires_minutes: int = 30
+    jwt_expires_minutes: int = SIGN_IN_MINUTES
 
     login_fail_window_seconds: int = 60
     login_fail_max_attempts_per_email: int = 5
