@@ -36,9 +36,13 @@ scribe merge a b      # make one page out of two that overlap
 ```
 
 - Scribe never blocks git. A page the model can't do is left alone and caught up later.
-- In review: `yes`, Enter (later), `-12` (drop line 12), `e` (edit), or type what is wrong.
-- An edit is applied only if the model can point to a changed line of code that shows it.
-  This cuts made-up edits down; it does not stop them all, so read what you approve.
+- In review: `yes`, Enter (later), `-12` (undo line 12: a changed line gets its old text back),
+  `+1` (put removed line 1 back), `e` (edit), or type what is wrong.
+- An edit is applied only if the model can point to a changed line of code that shows it,
+  and a line is removed only if code was removed (known problems aside). Changes to comments
+  alone are not sent at all. This cuts made-up edits down; it does not stop them all, so read
+  what you approve.
+- Each update takes one more model call, a second look for lines left out of date.
 - A push from an editor button has no terminal: the edit waits as "not reviewed".
 - At a push it waits 90 seconds for your answer, then leaves it for `scribe review`.
 - The book is in `~/.scribe/books/`, so a new clone of the same repo finds it.

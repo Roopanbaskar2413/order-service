@@ -202,7 +202,7 @@ def test_pages_list_refusals_and_the_files_they_call(me, monkeypatch):
 
     assert solo.main(["rewrite"]) == 0
     text = page()
-    assert "**Files:** auth.py, app/cache.py, app/shop.py\n" in text
+    assert "**Files:** app/cache.py, app/shop.py, auth.py\n" in text
     assert "- Wrong password: 401" in text and "- It rejects my password." in text
     assert "- Old history line." in text and "Status: not reviewed" in text
     assert pending() == ["login.md"]

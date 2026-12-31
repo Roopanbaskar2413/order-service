@@ -123,8 +123,9 @@ def pull_request(event: dict) -> None:
 
     by_hand = keep_hand_edits(base)
     pages = [p for p in load_pages() if p.path not in by_hand]
+    listed_more = solo.take_on_new_files(pages, base, head)
     result = run(pages, change, ask, reviewed=True)
-    save(result.changed_pages)
+    save(listed_more + result.changed_pages)
     if result.failed:  # keep what an earlier run wrote rather than going back to the old page
         git("checkout", head, "--", *result.failed)
     result.report += [f"`{p}`: edited by hand in this pull request, left as it is" for p in by_hand]
@@ -167,15 +168,20 @@ def push_to_main(event: dict) -> None:
     steps = git("rev-list", "--first-parent", "--reverse", f"{before}..{after}").split()
     files: dict[str, str] = {}
     notes, shas, leftovers = [], [], []
+    commits: dict[str, list] = {}  # step -> (message, files) of the commits it brought in
+    pending: list = []
     for sha in steps:
         left = github.left_to_check(sha)
         if left == set():
             continue
         changed = diffs(f"{sha}~1", sha)
         message = git("log", "-1", "--format=%B", sha)
+        brought = solo.commit_notes(f"{sha}~1", sha)
         if left:
+            commits[sha[:7]] = brought
             leftovers.append((sha[:7], changed, message, left))
             continue
+        pending = brought + pending
         for name, diff in changed.items():
             files[name] = files.get(name, "") + diff
         notes.append(message)
@@ -183,6 +189,7 @@ def push_to_main(event: dict) -> None:
 
     jobs = [(short, changed, message, only) for short, changed, message, only in leftovers]
     if shas:
+        commits[shas[-1]] = pending
         jobs.append((shas[-1], files, "\n".join(notes), None))
     if not jobs:
         print("Scribe: everything here was checked on its pull request.")
@@ -190,8 +197,10 @@ def push_to_main(event: dict) -> None:
 
     for short, changed, message, only in jobs:
         pages = load_pages()
+        save(solo.take_on_new_files(pages, before, "HEAD"))
         listed = set().union(*(p.files for p in pages)) if pages else set()
-        change = Change(short, today(), changed, message, github.linked_bugs(message))
+        change = Change(short, today(), changed, message, github.linked_bugs(message),
+                        commits[short])
         wanted = [p for p in pages if only is None or p.path in only]
         result = run(wanted, change, ask, reviewed=False, listed=listed)
         save(result.changed_pages)

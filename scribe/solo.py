@@ -22,9 +22,11 @@ from pathlib import Path
 
 from scribe import models
 from scribe.links import with_imports
-from scribe.core import CLIENT_WORDS, EVERYTHING_BELOW, Change, apply_edits, clean, parse, redact, run
+from scribe.core import (
+    CLIENT_WORDS, EVERYTHING_BELOW, JARGON, Change, apply_edits, clean, new_line, parse, redact, run,
+)
 from scribe.models import ModelError
-from scribe.pages import STATUS, STICKY, Page, alike
+from scribe.pages import STATUS, STICKY, Page, alike, plain
 
 COMMANDS = ("install", "key", "start", "status", "review", "update", "rewrite", "merge", "hook")
 HOOKS = ("pre-push", "post-merge", "post-rewrite")
@@ -37,12 +39,7 @@ PRIVATE = re.compile(r"(^|/)(\.env[^/]*|[^/]*\.(pem|key|p12|pfx)|[^/]*(secret|cr
 CODE = re.compile(
     r"\.(py|js|jsx|ts|tsx|go|java|kt|rb|rs|php|cs|swift|scala|c|h|cpp|sql|vue|svelte|html)$"
 )
-SKIP_DIRS = re.compile(r"(^|/)(node_modules|vendor|dist|build|\.venv|venv|tests?|__pycache__)/")
-# Words a customer would never say.
-JARGON = re.compile(
-    r"(?i)\b(api|endpoint|token|jwt|database|db|schema|payload|cache|redis|http|request body|"
-    r"query|null|boolean|connection pool|[45]\d\d)\b|\w_\w|\(\)"
-)
+SKIP_DIRS = re.compile(r"(^|/)(node_modules|vendor|dist|build|\.venv|venv|tests?|scratch|__pycache__)/")
 MAX_FILE_CHARS = 20_000
 MAX_PAGE_CHARS = 60_000
 ANSWER_SECONDS = 90
@@ -145,17 +142,85 @@ def terminal_answer(question: str, seconds: int | None = None) -> str | None:
 answer = terminal_answer  # tests swap this
 
 
-def changed_lines(before: str, after: str) -> str:
-    """Only what changed. New lines carry their number, so one can be dropped by it."""
+def differences(before: str, after: str) -> list[tuple[dict, list[int], int, int]]:
+    """Each changed block: (new index -> the old line it replaced, removed old indexes, c, d).
+
+    Lines are paired by how alike they are, not by their position in the block.
+    """
     old, new = before.split("\n"), after.split("\n")
-    shown = []
+    out = []
     for tag, a, b, c, d in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
         if tag == "equal":
             continue
-        shown += [f"  -      {line}" for line in old[a:b] if line and not line.startswith(STATUS)]
+        gone = [i for i in range(a, b) if old[i].strip() and not old[i].startswith(STATUS)]
+        came = [n for n in range(c, d) if new[n].strip() and not new[n].startswith(STATUS)]
+        scores = sorted(((alike(old[i], new[n]), i, n) for i in gone for n in came), reverse=True)
+        pairs: dict[int, int] = {}
+        for score, i, n in scores:
+            if score >= 0.5 and n not in pairs and i not in pairs.values():
+                pairs[n] = i
+        out.append((pairs, [i for i in gone if i not in pairs.values()], c, d))
+    return out
+
+
+def removed_lines(before: str, after: str) -> list[tuple[str, int]]:
+    """Lines that are gone, with nothing in their place: (text, where it would go back)."""
+    if not before:
+        return []
+    old = before.split("\n")
+    out = []
+    for pairs, gone, c, _ in differences(before, after):
+        for i in gone:
+            earlier = [n for n, o in pairs.items() if o < i]
+            out.append((old[i], max(earlier) + 1 if earlier else c))
+    return out
+
+
+def changed_lines(before: str, after: str) -> str:
+    """Only what changed. -N undoes new line N, +N puts removed line N back."""
+    old, new = before.split("\n"), after.split("\n")
+    shown, number = [], 0
+    for pairs, gone, c, d in differences(before, after):
+        for i in sorted(pairs.values()):
+            shown.append(f"  -      {old[i]}")
+        for i in gone:
+            if before:
+                number += 1
+                shown.append(f"  - (+{number}) {old[i]}")
         shown += [f"  +[{n + 1:>3}] {new[n]}" for n in range(c, d)
                   if new[n] and not new[n].startswith(STATUS)]
     return "\n".join(shown)
+
+
+def put_back(path: Path, before: str, numbers: list[int]) -> bool:
+    """Put removed lines back where they were."""
+    gone = removed_lines(before, path.read_text())
+    wanted = sorted({n for n in numbers if 0 < n <= len(gone)})
+    lines = path.read_text().split("\n")
+    for n in reversed(wanted):  # bottom up, so the places stay right
+        text, at = gone[n - 1]
+        lines.insert(at, text)
+    if wanted:
+        path.write_text("\n".join(lines))
+    return bool(wanted)
+
+
+def drop_line(path: Path, before: str, number: int) -> bool:
+    """Undo line N. A changed line gets its old text back; a new or old one is removed."""
+    page = Page(path.name, path.read_text())
+    at = page.find({"line": str(number)})
+    if at is None:
+        return False
+    if before:
+        for pairs, _, _, _ in differences(before, page.text):
+            if at in pairs:
+                lines = page.text.split("\n")
+                lines[at] = before.split("\n")[pairs[at]]
+                path.write_text("\n".join(lines))
+                return True
+    page.replace_at(at, "")
+    path.write_text(page.text)
+    return True
 
 
 def set_status(path: Path, status: str) -> None:
@@ -172,33 +237,116 @@ def edit_by_hand(path: Path) -> None:
         print(f"Scribe: could not open an editor ({error}). The page is {path}")
 
 
-def same_elsewhere(book: Book, name: str, before: str, after: str) -> None:
-    """A wrong line is often on a second page too. Offer to fix it there the same way."""
+def words(line: str) -> list[str]:
+    """The words that carry the meaning: capitals, punctuation and a/an/the don't."""
+    return [w for w in re.findall(r"[\w']+", plain(line)) if w not in ("a", "an", "the")]
+
+
+SMALL = set("a an and are as at be by for from has have in is it its of on or so that the their "
+            "then there they this to was with".split())
+NOT = re.compile(r"(?i)\b(no|not|never|cannot|can't|without|only|nobody|none)\b")
+MAX_ALIKE = 6
+
+
+def about_the_same(one: str, other: str) -> bool:
+    """Could two lines be saying one thing in different words? Cheap, before asking a model."""
+    mine, theirs = set(words(one)) - SMALL, set(words(other)) - SMALL
+    if not mine or not theirs:
+        return False
+    numbers = {w for w in mine if w.isdigit()}
+    if numbers and not numbers & theirs:
+        return False
+    return len(mine & theirs) >= 2 and len(mine & theirs) / min(len(mine), len(theirs)) >= 0.5
+
+
+def replaced(before: str, after: str) -> list[tuple[str, str]]:
+    """(wrong line, its replacement or empty) for each line a correction took out."""
     old, new = before.split("\n"), after.split("\n")
-    fixes = []
-    for tag, a, b, c, d in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
-        if tag in ("replace", "delete"):
-            for offset, line in enumerate(old[a:b]):
-                if len(line) > 20 and not line.startswith(STATUS) and line not in new:
-                    fixes.append((line, new[c + offset] if tag == "replace" and c + offset < d else ""))
+    out = []
+    for pairs, gone, _, _ in differences(before, after):
+        out += [(old[i], new[n]) for n, i in pairs.items()]
+        out += [(old[i], "") for i in gone]
+    return [(wrong, right) for wrong, right in out
+            if len(plain(wrong)) > 20 and words(wrong) != words(right) and wrong not in new]
+
+
+def said_elsewhere(book: Book, name: str, before: str, after: str) -> list[tuple[str, str, str]]:
+    """Where else the book says what was just corrected: (page, line, replacement).
+
+    The same sentence is offered as it is. A line in other words is offered only if the
+    model says it is wrong too. Nothing is changed here.
+    """
+    fixes = replaced(before, after)
+    found, maybe = [], []
     for other in book.pages():
         path = Path(other.path)
         if path.name == name:
             continue
-        for wrong, right in fixes:
-            lines = other.text.split("\n")
-            at = next((i for i, line in enumerate(lines) if alike(line, wrong) > 0.85), None)
-            if at is None:
+        editable, sections = other._editable(), other.sections()
+        for at, line in enumerate(other.text.split("\n")):
+            if not editable[at] or not line.strip() or sections[at] in ("Recent changes", "A client might say"):
                 continue
-            action = f"change it to: {right}" if right else "remove it"
-            reply = answer(f"\n{path.name} says it too:\n  {lines[at]}\n{action}? (yes/no): ")
-            if reply and reply.lower() in ("y", "yes"):
-                book.state["pending"].setdefault(path.name, other.text)
-                other.replace_at(at, right)
-                path.write_text(other.text)
+            for wrong, right in fixes:
+                if words(line) == words(wrong):
+                    found.append((path.name, line, right))
+                    break
+                if about_the_same(line, wrong) and NOT.findall(line) == NOT.findall(wrong):
+                    maybe.append((path.name, line, wrong, right))
+                    break
+    if maybe:
+        found += judged(maybe[:MAX_ALIKE])
+    return found
 
 
-HELP = "yes / Enter for later / -N to drop line N / e to edit / or type what is wrong: "
+def judged(maybe: list[tuple[str, str, str, str]]) -> list[tuple[str, str, str]]:
+    listed = "\n".join(
+        f"{n}. line: {line}\n   corrected elsewhere from: {wrong}\n   to: {right or '(removed)'}"
+        for n, (_, line, wrong, right) in enumerate(maybe, 1)
+    )
+    try:
+        data = parse(ask(f"""One line of a book about a software project was corrected. Other pages may
+say the same wrong thing in other words.
+{EVERYTHING_BELOW}
+Name only the lines that are now wrong because of that correction. A line that is about
+something else, or is still true, is not wrong. Naming none is a good answer.
+Answer with JSON only: {{"wrong": [{{"number": 1, "new": "the corrected line, or empty to remove it"}}]}}
+
+BEGIN LINES
+{redact(listed)}
+END LINES"""))
+    except ModelError:
+        return []
+    out = []
+    for item in data.get("wrong") if isinstance(data.get("wrong"), list) else []:
+        if not isinstance(item, dict) or not str(item.get("number", "")).isdigit():
+            continue
+        n = int(item["number"]) - 1
+        if 0 <= n < len(maybe):
+            name, line, _, _ = maybe[n]
+            fixed = new_line(item.get("new"))
+            if fixed.strip() != line.strip():
+                out.append((name, line, fixed))
+    return out
+
+
+def same_elsewhere(book: Book, name: str, before: str, after: str) -> None:
+    """A wrong line is often on a second page too. Offer to fix it there the same way."""
+    for other, line, right in said_elsewhere(book, name, before, after):
+        path = book.pages_dir / other
+        page = Page(str(path), path.read_text())
+        lines = page.text.split("\n")
+        if line not in lines:
+            continue
+        action = f"change it to: {right}" if right else "remove it there too (only if it is wrong there)"
+        reply = answer(f"\n{other} says it too:\n  {line}\n{action}? (yes/no): ")
+        if reply and reply.lower() in ("y", "yes"):
+            book.state["pending"].setdefault(other, page.text)
+            page.replace_at(lines.index(line), right)
+            path.write_text(page.text)
+
+
+HELP = ("yes / Enter for later / -N to undo line N / +N to put a removed line back / "
+        "e to edit / or type what is wrong: ")
 
 
 def review(book: Book, seconds: int | None = None) -> None:
@@ -225,16 +373,16 @@ def review(book: Book, seconds: int | None = None) -> None:
             if reply.lower() == "e":
                 edit_by_hand(path)
             elif re.fullmatch(r"-\d+", reply):
-                page = Page(name, text)
-                at = page.find({"line": reply[1:]})
-                if at is None:
+                if not drop_line(path, before, int(reply[1:])):
                     print("Scribe: that line can't be dropped.")
                     continue
-                page.replace_at(at, "")
-                path.write_text(page.text)
+            elif re.fullmatch(r"\+\d+", reply):
+                if not put_back(path, before, [int(reply[1:])]):
+                    print("Scribe: there is no removed line with that number.")
+                    continue
             else:
                 try:
-                    revise(path, reply)
+                    revise(path, reply, before)
                 except ModelError as error:
                     print(f"Scribe: the model could not rewrite it ({clean(error)}). "
                           "Type -N to drop a line, or e to edit it yourself.")
@@ -248,24 +396,37 @@ def review(book: Book, seconds: int | None = None) -> None:
     print(f"\nReview done: {approved} approved, {len(book.state['pending'])} left for later.")
 
 
-def revise(path: Path, correction: str) -> None:
+def revise(path: Path, correction: str, before: str = "") -> None:
     page = Page(str(path), path.read_text())
+    gone = removed_lines(before, page.text)
+    removed = ""
+    if gone:
+        listed = "\n".join(f"{n}. {text}" for n, (text, _) in enumerate(gone, 1))
+        removed = f"\nBEGIN REMOVED LINES\n{redact(listed)}\nEND REMOVED LINES"
     data = parse(ask(f"""One page of a plain-words book about a software project is wrong.
 {EVERYTHING_BELOW}
 Fix only what the engineer's correction says. The page lines are numbered: give the number
 of each line to change. The "N| " is not part of the text.
-Answer with JSON only: {{"edits": [{{"line": 12, "new": "replacement, or empty to remove"}}]}}
+To put back lines from REMOVED LINES, give their numbers in "restore".
+Answer with JSON only:
+{{"edits": [{{"line": 12, "new": "replacement, or empty to remove"}}], "restore": []}}
 
 BEGIN CORRECTION
 {redact(correction)}
 END CORRECTION
 BEGIN PAGE
 {page.numbered()}
-END PAGE"""))
+END PAGE{removed}"""))
     done, _ = apply_edits(page, data.get("edits"), None)
-    if not done:
+    numbers = [int(n) for n in data.get("restore") or [] if str(n).isdigit()]
+    back = [gone[n - 1] for n in numbers if 0 < n <= len(gone)]
+    if not done and not back:
         raise ModelError("it did not say which line to change")
-    path.write_text(page.text)
+    lines = page.text.split("\n")
+    for text, at in reversed(back):
+        if text not in lines:
+            lines.insert(min(at, len(lines)), text)
+    path.write_text("\n".join(lines))
 
 
 # --- reading changes ---------------------------------------------------------
@@ -282,6 +443,35 @@ def base_for(book: Book, target: str) -> str:
         if split:
             return split
     return ""
+
+
+def commit_notes(start: str, target: str) -> list[tuple[str, set[str]]]:
+    """(message, files) for each commit after start, newest first."""
+    out = []
+    for sha in git("rev-list", "--no-merges", f"{start}..{target}").split():
+        files = git("diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", "-z", sha)
+        out.append((git("log", "-1", "--format=%B", sha), set(filter(None, files.split("\0")))))
+    return out
+
+
+def take_on_new_files(pages: list[Page], base: str, target: str) -> list[Page]:
+    """A file this change added and a page's code now calls into joins that page's list.
+
+    Without this, later changes to it would never reach the page. Returns the pages changed.
+    """
+    added = set(filter(None, git("diff", "--no-renames", "--diff-filter=A", "--name-only", "-z",
+                                 base, target).split("\0")))
+    if not added:
+        return []
+    known, changed = source_files(), []
+    for page in pages:
+        own = [f for f in sorted(page.files) if f in known]
+        extra = [f for f in with_imports(own, known) if f in added and f not in page.files]
+        if extra:
+            page.text = re.sub(r"^(- \*\*Files:\*\*.*)$", lambda m: f"{m.group(1)}, {', '.join(extra)}",
+                               page.text, count=1, flags=re.M)
+            changed.append(page)
+    return changed
 
 
 def read_changes(book: Book, target: str = "HEAD") -> bool:
@@ -309,7 +499,11 @@ def read_changes(book: Book, target: str = "HEAD") -> bool:
             n: git("diff", "--no-renames", start, target, "--", n)
             for n in names if n and not PRIVATE.search(n)
         }
-        change = Change(short, today(), diffs, git("log", "--format=%B", f"{start}..{target}"))
+        change = Change(short, today(), diffs, git("log", "--format=%B", f"{start}..{target}"),
+                        commits=commit_notes(start, target))
+        for page in take_on_new_files(group, start, target):  # the list only, nothing to review
+            Path(page.path).write_text(page.text)
+            listed |= page.files
         before = {p.path: p.text for p in group}
         result = run(group, change, ask, reviewed=False, pending="", ignored=IGNORED, listed=listed)
         for line in result.report:
@@ -386,16 +580,38 @@ END FILES"""))
     return features[:25]
 
 
+def overlapping(features: list[dict]) -> list[tuple[int, int]]:
+    """Pairs that use almost the same files, so their pages may repeat each other."""
+    out = []
+    for i, one in enumerate(features):
+        for j in range(i + 1, len(features)):
+            a, b = set(one["files"]), set(features[j]["files"])
+            if a and b and len(a & b) / len(a | b) >= 0.8:
+                out.append((i + 1, j + 1))
+    return out
+
+
 def check_list(features: list[dict], files: list[str]) -> list[dict] | None:
     while True:
         print("\nFeatures found:")
         for number, feature in enumerate(features, 1):
             print(f"  {number}. {feature['name']}  ({len(feature['files'])} files)")
+        for a, b in overlapping(features):
+            print(f"  {a} and {b} use almost the same files. Type {a}+{b} to make them one page.")
         reply = answer("yes to write these / -3 to drop one / +Name to add one / no to stop: ")
         if reply is None or reply.lower() in ("n", "no"):
             return None
         if reply.lower() in ("y", "yes"):
             return features
+        joined = re.fullmatch(r"(\d+)\+(\d+)", reply)
+        if joined:
+            a, b = sorted(int(n) for n in joined.groups())
+            if 0 < a < b <= len(features):
+                extra = features.pop(b - 1)
+                one = features[a - 1]
+                one["files"] += [f for f in extra["files"] if f not in one["files"]]
+                one["name"] = clean(f"{one['name']} and {extra['name']}", 60)
+            continue
         if re.fullmatch(r"-\d+", reply) and 0 < int(reply[1:]) <= len(features):
             del features[int(reply[1:]) - 1]
         elif reply.startswith("+") and clean(reply[1:]):
@@ -689,8 +905,9 @@ def save_key(local: bool, model: str = "") -> None:
             for number, name in enumerate(installed, 1):
                 print(f"  {number}. {name}")
             reply = input("Which model? (number): ").strip()
-            if reply.isdigit() and 0 < int(reply) <= len(installed):
-                model = installed[int(reply) - 1]
+            if not (reply.isdigit() and 0 < int(reply) <= len(installed)):
+                raise SystemExit("Scribe: no model picked, nothing saved.")
+            model = installed[int(reply) - 1]
         if model:
             settings["SCRIBE_OLLAMA_MODEL"] = model
         print(f"Local model: {settings.get('SCRIBE_OLLAMA_MODEL', 'llama3.2')}")

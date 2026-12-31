@@ -74,6 +74,15 @@ class Page:
                 allowed.append(inside and not line.startswith("```"))
         return allowed
 
+    def sections(self) -> list[str]:
+        """For each line, the section it is in."""
+        out, current = [], ""
+        for line in self.text.split("\n"):
+            if line.startswith("## "):
+                current = line[3:]
+            out.append(current)
+        return out
+
     def numbered(self) -> str:
         return "\n".join(f"{n}| {line}" for n, line in enumerate(self.text.split("\n"), 1))
 
