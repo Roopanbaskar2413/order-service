@@ -34,7 +34,7 @@ Scribe posts one comment with each changed place, old in red and new in green. R
 
 Only people with write access can give commands. Forks can't.
 
-One run costs one AI call per affected page, plus one that checks them all again.
+One run costs one AI call per affected page (at most 12), plus one that checks them all again.
 
 ## Add it to another repository
 

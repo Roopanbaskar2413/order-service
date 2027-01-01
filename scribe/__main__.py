@@ -156,7 +156,8 @@ def pull_request(event: dict) -> None:
     result.report += [f"`{p}`: edited by hand in this pull request, left as it is" for p in by_hand]
     if every:
         carried = already_checked(number, head, every, result)
-        tocheck.save(change.ref, change.date, tocheck.bodies(result.gaps, result.suggestions) + carried)
+        found = tocheck.bodies(result.gaps, result.suggestions, result.unchecked)
+        tocheck.save(change.ref, change.date, found + carried)
 
     commit_and_push(["book"], f"Scribe: update the book for PR #{number}",
                              pr["head"]["ref"], retry=False)
@@ -236,7 +237,8 @@ def push_to_main(event: dict) -> None:
         save(result.changed_pages)
         print("\n".join(result.report))
         if pages:
-            tocheck.save(short, change.date, tocheck.bodies(result.gaps, result.suggestions))
+            found = tocheck.bodies(result.gaps, result.suggestions, result.unchecked)
+            tocheck.save(short, change.date, found)
             warn(result.gaps, short)
     save_to_main(jobs[-1][0], branch)
 
@@ -277,9 +279,10 @@ def local(base: str, head: str = "HEAD") -> None:
     result = run(load_pages(), change, ask, reviewed=True)
     save(result.changed_pages)
     print("\n".join(result.report + result.mismatches))
-    if result.gaps or result.suggestions:
+    found = tocheck.bodies(result.gaps, result.suggestions, result.unchecked)
+    if found:
         print("Not in the book, please check:")
-        print("\n".join(f"- {b}" for b in tocheck.bodies(result.gaps, result.suggestions)))
+        print("\n".join(f"- {b}" for b in found))
 
 
 def main(argv: list[str]) -> int:

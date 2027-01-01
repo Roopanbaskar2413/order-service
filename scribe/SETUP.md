@@ -20,6 +20,7 @@ in your own GitHub Actions with your own AI key. There is no Scribe server.
    Name `GEMINI_API_KEY`, value your key.
 3. Actions, Scribe, Run workflow. It writes the first book on the branch `scribe/first-book`.
    If it cannot push, turn on Settings, Actions, General, "Read and write permissions".
+   If it says some pages are not written yet, run it again later. It writes only those.
 4. Open a pull request from that branch. Read every page before you merge it: nobody has
    checked them yet. Mark each one you have read by editing its `Status:` line.
 
@@ -36,11 +37,17 @@ Open pull requests as usual. Scribe commits its page edits to the branch and pos
 
 - A change is taken off the list when a written line quotes it. That does not prove the line
   is right or complete. A person still has to read it.
-- A first book has at most 25 pages, so a large codebase will have files in no page. The
-  list's first item says how many. Changes to them are listed, not written up.
+- A first book has at most 150 pages (variable `SCRIBE_MAX_PAGES`). Files in no page are
+  counted on the list, and changes to them are listed, not written up.
+- The first book costs one AI call for each 200 files and one for each page. A project of
+  1,000 files can need about 150 calls. A free key allows far fewer in a day.
+- One change asks about at most 12 pages (`SCRIBE_MAX_PAGES_PER_CHANGE`), plus the second
+  look. The other pages are named on the list.
+- On a large book, `/scribe ask` and `fix` read the 20 closest pages, and say so.
+- GitHub may hold your other checks on Scribe's own commit until someone approves them.
 - Very long files are read only in part. The page says which.
 - Tests, built files, docs, translations and pure version bumps are named in the report only.
 - Only Gemini runs inside GitHub Actions. Ollama works when you run Scribe on a laptop.
 - If your main branch is protected, pages for a direct push go to a `scribe/book-...` branch
   and the run is marked failed, with a link to merge it.
-- It was built and tested on a small Python project. Try it on one repository first.
+- The real model has only been run on a small Python project. Try it on one repository first.

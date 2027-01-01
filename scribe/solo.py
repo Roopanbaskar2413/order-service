@@ -27,7 +27,7 @@ from scribe.core import (
     CLIENT_WORDS, EVERYTHING_BELOW, JARGON, Change, apply_edits, clean, new_line, parse, redact, run,
 )
 from scribe.models import ModelError
-from scribe.pages import SECTIONS, STATUS, STICKY, Page, alike, plain
+from scribe.pages import SECTIONS, STATUS, STICKY, UNWRITTEN, Page, alike, plain
 
 COMMANDS = ("install", "key", "start", "status", "review", "update", "rewrite", "merge", "hook")
 HOOKS = ("pre-push", "post-merge", "post-rewrite")
@@ -529,7 +529,7 @@ def read_changes(book: Book, target: str = "HEAD") -> bool:
         mine = set(diffs) - older if start == base else set().union(set(), *(p.files for p in group))
         result = run(group, change, ask, reviewed=False, pending="", ignored=IGNORED + own_copy(), listed=listed,
                      gap_files=mine)
-        found += tocheck.bodies(result.gaps, result.suggestions)
+        found += tocheck.bodies(result.gaps, result.suggestions, result.unchecked)
         for line in result.report:
             if "could not check" in line or "not applied" in line:
                 print(f"Scribe: {line.replace(str(book.pages_dir) + '/', '')}")
@@ -598,7 +598,11 @@ def read_source(path: str) -> str:
     return redact(Path(path).read_text(errors="replace")[:MAX_FILE_CHARS])
 
 
-MAX_LISTED = 1500
+# A big project is listed a part at a time, so that every file is put in front of the model.
+GROUP_FILES = 200
+MAX_PAGES = 150
+PER_LISTING = 25
+MAX_FAILED_IN_A_ROW = 3
 
 
 def in_no_page(features: list[dict], files: list[str]) -> str:
@@ -608,32 +612,76 @@ def in_no_page(features: list[dict], files: list[str]) -> str:
     if not missed:
         return ""
     names = ", ".join(f"`{f}`" for f in missed[:15])
-    unseen = max(len(files) - MAX_LISTED, 0)
-    return (f"{len(missed)} of {len(files)} code files are in no page, such as {names}"
-            + (f" ({unseen} were past the list's limit and never shown to the model)" if unseen else ""))
+    full = f" (the limit of {max_pages()} pages was reached)" if len(features) >= max_pages() else ""
+    return f"{len(missed)} of {len(files)} code files are in no page, such as {names}{full}"
+
+
+def max_pages() -> int:
+    return int(os.environ.get("SCRIBE_MAX_PAGES") or MAX_PAGES)
+
+
+def in_parts(files: list[str]) -> list[list[str]]:
+    """The files in parts of at most GROUP_FILES, a folder kept together when it fits."""
+    folders: dict[str, list[str]] = {}
+    for path in sorted(files):
+        folders.setdefault(os.path.dirname(path), []).append(path)
+    parts: list[list[str]] = [[]]
+    for mine in folders.values():
+        if parts[-1] and len(parts[-1]) + len(mine) > GROUP_FILES:
+            parts.append([])
+        for start in range(0, len(mine), GROUP_FILES):
+            if start:
+                parts.append([])
+            parts[-1] += mine[start:start + GROUP_FILES]
+    return parts
 
 
 def list_features(files: list[str]) -> list[dict]:
     readme = redact(Path("README.md").read_text(errors="replace")[:6000]) if Path("README.md").is_file() else ""
-    data = parse(ask(f"""List the features of this software project, as a client would name them.
+    parts, limit = in_parts(files), max_pages()
+    features: list[dict] = []
+    by_name: dict[str, dict] = {}
+    for number, part in enumerate(parts, 1):
+        where = ""
+        if len(parts) > 1:
+            print(f"Scribe: listing features, part {number} of {len(parts)}")
+            known = "\n".join(f["name"] for f in features) or "(none yet)"
+            where = f"""
+This is part {number} of {len(parts)} of the files. When files belong to a feature already
+found, give that feature its exact name again. At most {PER_LISTING} new ones from this part.
+
+BEGIN FEATURES FOUND SO FAR
+{known}
+END FEATURES FOUND SO FAR"""
+        data = parse(ask(f"""List the features of this software project, as a client would name them.
 {EVERYTHING_BELOW}
-At most 25, with no overlap: each behaviour belongs to exactly one feature. Join things a\nclient sees as one (sign up, login and login limits are one; viewing and editing the same\nthing are one). For each, give the files (from the list only) that make it work.
+At most {PER_LISTING}, with no overlap: each behaviour belongs to exactly one feature. Join things a
+client sees as one (sign up, login and login limits are one; viewing and editing the same
+thing are one). For each, give the files (from the list only) that make it work.{where}
 Answer with JSON only: {{"features": [{{"name": "short name", "files": ["path"]}}]}}
 
 BEGIN README
 {readme}
 END README
 BEGIN FILES
-{chr(10).join(files[:MAX_LISTED])}
+{chr(10).join(part)}
 END FILES"""))
-    features = []
-    for item in data.get("features") or []:
-        if isinstance(item, dict) and clean(item.get("name")):
-            own = [f for f in item.get("files") or [] if f in files]
-            features.append({"name": clean(item["name"], 60), "files": own})
+        listed, added = set(part), 0
+        for item in data.get("features") or []:
+            if not isinstance(item, dict) or not clean(item.get("name")):
+                continue
+            name = clean(item["name"], 60)
+            own = [f for f in item.get("files") or [] if f in listed]
+            same = by_name.get(name.casefold())
+            if same:
+                same["files"] += [f for f in own if f not in same["files"]]
+            elif len(features) < limit and added < PER_LISTING and (own or len(parts) == 1):
+                by_name[name.casefold()] = {"name": name, "files": own}
+                features.append(by_name[name.casefold()])
+                added += 1
     if not features:
         raise ModelError("the model listed no features")
-    return features[:25]
+    return features
 
 
 def overlapping(features: list[dict]) -> list[tuple[int, int]]:
@@ -771,17 +819,9 @@ def first_book(book: Book) -> bool:
     if features is None:
         print("Scribe: stopped, no book written.")
         return False
-    pages = {}
-    for number, feature in enumerate(features, 1):
-        print(f"Writing {number}/{len(features)}: {feature['name']}")
-        slug = re.sub(r"[^a-z0-9]+", "-", feature["name"].lower()).strip("-") or f"feature-{number}"
-        while f"{slug}.md" in pages:
-            slug += "-2"
-        try:
-            pages[f"{slug}.md"] = write_page(feature, commit[:7], files)
-        except ModelError as error:
-            print(f"Scribe: could not write it ({clean(error)}). `scribe rewrite {slug}` does it later.")
-            pages[f"{slug}.md"] = stub_page(feature, commit[:7])
+    pages, unwritten = write_pages(features, commit[:7], files)
+    if unwritten:
+        print(f"Scribe: {len(unwritten)} page(s) not written yet. Run `scribe start` again later.")
     for name, text in pages.items():
         private_write(book.pages_dir / name, text)
     missed = in_no_page(features, files)
@@ -795,11 +835,63 @@ def first_book(book: Book) -> bool:
     return True
 
 
+def write_pages(features: list[dict], commit: str, files: list[str]) -> tuple[dict, list]:
+    """({file name: page}, names of those left unwritten).
+
+    When the model fails several times in a row (a daily limit, most likely), the rest
+    are left as stubs without asking, to be finished later.
+    """
+    pages: dict[str, str] = {}
+    unwritten, failed = [], 0
+    for number, feature in enumerate(features, 1):
+        stem = re.sub(r"[^a-z0-9]+", "-", feature["name"].lower()).strip("-") or f"feature-{number}"
+        slug, count = stem, 1
+        while f"{slug}.md" in pages:
+            count += 1
+            slug = f"{stem}-{count}"
+        text = ""
+        if failed < MAX_FAILED_IN_A_ROW:
+            print(f"Writing {number}/{len(features)}: {feature['name']}")
+            try:
+                text = write_page(feature, commit, files)
+                failed = 0
+            except ModelError as error:
+                failed += 1
+                print(f"Scribe: could not write {slug} ({clean(error)})")
+                if failed == MAX_FAILED_IN_A_ROW:
+                    print("Scribe: the model keeps failing, so the other pages wait for another run.")
+        if not text:
+            unwritten.append(slug)
+            text = stub_page(feature, commit)
+        pages[f"{slug}.md"] = text
+    return pages, unwritten
+
+
+def finish(book: Book) -> None:
+    """Write the pages an earlier run could not."""
+    waiting = [p for p in book.pages() if p.unwritten]
+    if not waiting:
+        return
+    known, commit, failed = source_files(), git("rev-parse", "--short", "HEAD"), 0
+    print(f"Scribe: {len(waiting)} page(s) still to write.")
+    for page in waiting:
+        feature = {"name": title(page), "files": sorted(page.files & set(known))}
+        try:
+            write_again(book, Path(page.path), feature, "", "", commit, known)
+            failed = 0
+        except ModelError as error:
+            failed += 1
+            print(f"Scribe: could not write {Path(page.path).stem} ({clean(error)})")
+            if failed == MAX_FAILED_IN_A_ROW:
+                print("Scribe: the model keeps failing. Run `scribe start` again later.")
+                return
+
+
 def stub_page(feature: dict, commit: str) -> str:
     empty = "\n\n".join(f"## {s}\n\n- Not known." for s in ("In client words", "How it works"))
     return f"""# {feature['name']}
 
-{STATUS} not checked (not written yet, from {commit})
+{STATUS} {UNWRITTEN}, from {commit})
 
 {empty}
 
@@ -1006,6 +1098,7 @@ def main(argv: list[str]) -> int:
                     return 1
                 add_hooks()
                 read_changes(book)
+                finish(book)
         elif not book.exists():
             print("Scribe: no book for this repo yet. Run `scribe start`.")
             return 1

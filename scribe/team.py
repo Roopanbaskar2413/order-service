@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import math
 import os
 import re
 from pathlib import Path
@@ -16,6 +17,7 @@ from scribe.pages import SECTIONS, STATUS, Page
 
 ask = models.ask  # tests swap this for a fake
 MAX_CARDS = 30
+MAX_READ = 20  # pages sent for a question or a correction
 MAX_COMMAND = 1000
 HELP = """Reply on this pull request:
 - `/scribe keep 2` puts back the old line of change 2 (no AI call)
@@ -66,8 +68,21 @@ def whole_book(pages: list[Page]) -> str:
     return "\n".join(f"PAGE {p.path}\n{p.numbered()}" for p in pages)
 
 
+def relevant(pages: list[Page], text: str) -> list[Page]:
+    """The pages that share the rarest words with the question. All of a small book."""
+    if len(pages) <= MAX_READ + 5:
+        return pages
+    words = lambda s: {w.rstrip("s") for w in re.findall(r"[a-z0-9]{3,}", s.lower())}
+    each = [words(p.text) for p in pages]
+    wanted = {w: math.log(len(pages) / n) for w in words(text) if (n := sum(w in e for e in each))}
+    scores = [sum(v for w, v in wanted.items() if w in e) for e in each]
+    best = sorted(range(len(pages)), key=lambda i: (-scores[i], i))[:MAX_READ]
+    return [pages[i] for i in sorted(best)]
+
+
 def fix(pages: list[Page], correction: str) -> list[str]:
     """Rewrite what the person says is wrong, on every page that says it."""
+    pages = relevant(pages, correction)
     data = parse(ask(f"""A plain-words book about a software project has something wrong in it.
 {EVERYTHING_BELOW}
 Fix only what the engineer's correction says, on every page where it is wrong. Do not move
@@ -106,7 +121,12 @@ def add_lines(page: Page, additions: list) -> int:
     return added
 
 
+def only_some(read: list, every: list) -> str:
+    return f"\n\nI read the {len(read)} closest of {len(every)} pages." if len(read) < len(every) else ""
+
+
 def answer_question(pages: list[Page], question: str) -> str:
+    every, pages = pages, relevant(pages, question)
     data = parse(ask(f"""Answer an engineer's question from this book about their software, and only from it.
 {EVERYTHING_BELOW}
 If the book doesn't say, answer that it doesn't. Short and plain.
@@ -120,7 +140,7 @@ BEGIN BOOK
 END BOOK"""))
     text = clean(data.get("answer"), 1500) or "The book doesn't say."
     used = [p.path for p in pages if p.path in (data.get("pages") or [])]
-    return text + (f"\n\nFrom: {', '.join(f'`{p}`' for p in used)}" if used else "")
+    return text + (f"\n\nFrom: {', '.join(f'`{p}`' for p in used)}" if used else "") + only_some(pages, every)
 
 
 def may_write(login: str) -> bool:
@@ -184,7 +204,9 @@ def command(event: dict, git, load_pages, commit_and_push) -> None:
         say(f"Scribe could not do that ({clean(error)}). Try again later; `/scribe keep N` needs no AI.")
         return
     if not edited:
-        say("I changed nothing: I could not tell which line you meant.")
+        say("I changed nothing: I could not tell which line you meant."
+            + only_some(relevant(pages, rest), pages) if verb == "fix" else
+            "I changed nothing: I could not tell which line you meant.")
         return
 
     # Committed in the asker's name, so a later run treats it as their edit and keeps it.
@@ -239,30 +261,49 @@ def card_block(found: list) -> list[str]:
 
 
 def first_book(git, commit_and_push) -> str:
-    """Write a book for a repository that has none, on its own branch, for review."""
-    if list(Path("book").glob("*.md")):
+    """Write a book for a repository that has none, on its own branch, for review.
+
+    Run again, it writes the pages an earlier run had to leave.
+    """
+    commit = git("rev-parse", "--short", "HEAD").strip()
+    branch = "scribe/first-book"
+    if not list(Path("book").glob("*.md")):
+        if git("ls-remote", "--heads", "origin", branch).strip():  # not merged yet: go on there
+            git("fetch", "origin", branch)
+            git("checkout", "-B", branch, f"origin/{branch}")
+    elif any(p.unwritten for p in book_pages()):
+        branch = f"scribe/rest-of-book-{commit}"
+
+    existing = book_pages()
+    waiting = [p for p in existing if p.unwritten]
+    if existing and not waiting:
         return "This repository already has a book."
     files = solo.source_files()
-    commit = git("rev-parse", "--short", "HEAD").strip()
-    features = solo.list_features(files)
-    git("checkout", "-B", "scribe/first-book")
+    if existing:
+        features = [{"name": solo.title(p), "files": sorted(p.files & set(files))} for p in waiting]
+    else:
+        features = solo.list_features(files)
+    git("checkout", "-B", branch)
     Path("book").mkdir(exist_ok=True)
-    failed = []
-    for number, feature in enumerate(features, 1):
-        slug = re.sub(r"[^a-z0-9]+", "-", feature["name"].lower()).strip("-") or f"feature-{number}"
-        try:
-            text = solo.write_page(feature, commit, files)
-        except ModelError as error:
-            print(f"Scribe: could not write {slug} ({clean(error)})")
-            text = solo.stub_page(feature, commit)
-            failed.append(slug)
-        Path(f"book/{slug}.md").write_text(text)
-    missed = solo.in_no_page(features, files)
+    pages, unwritten = solo.write_pages(features, commit, files)
+    # A page being finished keeps its own file name.
+    names = [p.path for p in waiting] if existing else [f"book/{n}" for n in pages]
+    for path, text in zip(names, pages.values()):
+        Path(path).write_text(text)
+    missed = "" if existing else solo.in_no_page(features, files)
     if missed:
         tocheck.save(commit, solo.today(), [missed])
-    commit_and_push(["book"], "Scribe: first book", "scribe/first-book", retry=False)
+    if len(unwritten) == len(features) and existing:
+        return f"Nothing written: the model failed. {len(waiting)} page(s) still to write."
+    commit_and_push(["book"], "Scribe: first book", branch, retry=False)
     server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
-    link = f"{server}/{os.environ.get('GITHUB_REPOSITORY', '')}/compare/scribe/first-book?expand=1"
-    note = f"{len(features)} pages written. Open a pull request to review them: {link}"
-    return (note + (f"\nNot written (the model failed): {', '.join(failed)}" if failed else "")
-            + (f"\n{missed}" if missed else ""))
+    link = f"{server}/{os.environ.get('GITHUB_REPOSITORY', '')}/compare/{branch}?expand=1"
+    note = f"{len(features) - len(unwritten)} pages written. Open a pull request to review them: {link}"
+    if unwritten:
+        note += (f"\n{len(unwritten)} not written yet (the model failed): {', '.join(unwritten[:10])}"
+                 f"{' and more' if len(unwritten) > 10 else ''}. Run this workflow again later.")
+    return note + (f"\n{missed}" if missed else "")
+
+
+def book_pages() -> list[Page]:
+    return [Page(p.as_posix(), p.read_text()) for p in sorted(Path("book").glob("*.md"))]

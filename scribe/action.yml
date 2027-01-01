@@ -9,6 +9,12 @@ inputs:
     required: false
   gemini-model:
     required: false
+  max-pages:
+    description: Most pages in a first book (150 if not set).
+    required: false
+  max-pages-per-change:
+    description: Most pages asked about for one change (12 if not set).
+    required: false
 runs:
   using: composite
   steps:
@@ -21,6 +27,8 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github-token }}
         GEMINI_API_KEY: ${{ inputs.gemini-api-key }}
         SCRIBE_GEMINI_MODEL: ${{ inputs.gemini-model }}
+        SCRIBE_MAX_PAGES: ${{ inputs.max-pages }}
+        SCRIBE_MAX_PAGES_PER_CHANGE: ${{ inputs.max-pages-per-change }}
         EVENT: ${{ github.event_name }}
         SOURCE: ${{ github.action_path }}
       # Run from a copy, so switching branches can't change the code that is running.

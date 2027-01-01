@@ -41,12 +41,14 @@ def render(found: list[dict]) -> str:
     return HEAD + "\n" + "\n".join(lines) + "\n" if lines else ""
 
 
-def bodies(gaps: list, suggestions: list) -> list[str]:
+def bodies(gaps: list, suggestions: list, unchecked: list = ()) -> list[str]:
     """What a run has to hand to a person: unquoted changes, then lines it would not write."""
     return [g.text() for g in gaps] + [
         f'`{page.rsplit("/", 1)[-1]}` line not written, the code did not prove it: "{line}"'
         for page, line in suggestions
-    ]
+    ] + ([f"{len(unchecked)} page(s) use the changed files and were not checked, over the limit for one "
+          "change: " + ", ".join(f"`{p.rsplit('/', 1)[-1]}`" for p in unchecked[:30])
+          + (" and more" if len(unchecked) > 30 else "")] if unchecked else [])
 
 
 def of(ref: str) -> list[dict]:

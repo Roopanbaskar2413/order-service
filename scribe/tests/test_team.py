@@ -156,7 +156,7 @@ def test_first_book_goes_on_its_own_branch(repo, monkeypatch):
 
     monkeypatch.setattr(solo, "ask", model)
     note = team.first_book(cli.git, cli.commit_and_push)
-    assert "2 pages written" in note and "orders" in note
+    assert "1 pages written" in note and "1 not written yet" in note and "orders" in note
     assert "Check the password." in git(work, "show", "origin/scribe/first-book:book/sign-in.md")
     assert git(work, "ls-tree", "origin/main", "book/sign-in.md") == ""
 

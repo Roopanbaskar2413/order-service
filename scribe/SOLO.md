@@ -53,3 +53,5 @@ scribe merge a b      # make one page out of two that overlap
 
 - One book per repo: changes from a branch you pushed but never merged stay in it.
 - A brand new feature gets no page of its own yet; Scribe names the files no page lists.
+- A large project gets up to 150 pages (`SCRIBE_MAX_PAGES`), one AI call each. If the model
+  stops part way, `scribe start` writes the rest later.

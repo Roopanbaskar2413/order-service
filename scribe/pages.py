@@ -17,6 +17,8 @@ SECTIONS = [
 STATUS = "Status:"
 # A page in one of these states stays there until a person changes the line.
 STICKY = ("not reviewed", "not checked")
+# A page that is only a title and its files, until the model has written it.
+UNWRITTEN = "not checked (not written yet"
 
 
 def plain(line: str) -> str:
@@ -55,6 +57,10 @@ class Page:
     def status(self) -> str:
         match = re.search(rf"^{STATUS} (.*)$", self.text, re.MULTILINE)
         return match.group(1) if match else ""
+
+    @property
+    def unwritten(self) -> bool:
+        return self.status.startswith(UNWRITTEN)
 
     def set_status(self, status: str) -> None:
         if self.status.startswith(STICKY) and not status.startswith(STICKY):

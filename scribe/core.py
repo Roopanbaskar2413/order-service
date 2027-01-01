@@ -1,6 +1,7 @@
 """Turns one code change into page edits and a report. No git or GitHub here."""
 
 import json
+import os
 import re
 from dataclasses import dataclass, field, replace
 
@@ -11,6 +12,8 @@ from scribe.pages import SECTIONS, Page, affected, plain
 # Above this, a change can't be shown as a few plain lines.
 MAX_CHANGED_LINES = 300
 MAX_DIFF_CHARS = 30_000
+# One model call each. A change to a shared file can touch half of a big book.
+MAX_PAGES_PER_CHANGE = 12
 IGNORED = ("book/", "scribe/", "tests/", ".github/", "README.md", "pytest.ini", ".gitignore", ".dockerignore")
 
 
@@ -41,6 +44,7 @@ class Result:
     failed: list[str] = field(default_factory=list)  # pages the model could not do
     gaps: list = field(default_factory=list)  # parts of the change no line quotes
     suggestions: list[tuple[str, str]] = field(default_factory=list)  # (page, line not written)
+    unchecked: list[str] = field(default_factory=list)  # pages over the limit for one change
 
 
 @dataclass
@@ -480,6 +484,14 @@ def mismatches(data: dict, change: Change) -> list[str]:
     return found[:5]
 
 
+def closest(hit: list[Page], files: set) -> tuple[list[Page], list[Page]]:
+    """(pages to ask about, pages over the limit). A page mostly about these files comes first."""
+    limit = int(os.environ.get("SCRIBE_MAX_PAGES_PER_CHANGE") or MAX_PAGES_PER_CHANGE)
+    ranked = sorted(hit, key=lambda p: (-len(p.files & files) / max(len(p.files), 1), p.path))
+    chosen = {p.path for p in ranked[:limit]}
+    return [p for p in hit if p.path in chosen], ranked[limit:]
+
+
 def run(
     pages: list[Page], change: Change, ask, reviewed: bool,
     pending: str = "changed on main, ", ignored: tuple = IGNORED, listed: set | None = None,
@@ -514,7 +526,13 @@ def run(
         return result
 
     schema = "\n".join(d for f, d in code.items() if f.startswith("alembic/versions/"))
-    hit = affected(pages, list(code), schema)
+    every_hit = affected(pages, list(code), schema)
+    # An unwritten page has nothing to correct: its changes stay on the list instead.
+    hit, rest = closest([p for p in every_hit if not p.unwritten], set(code))
+    if rest:
+        result.unchecked = sorted(p.path for p in rest)
+        result.report.append(
+            f"{len(rest)} more page(s) use these files and were not checked, over the limit for one change")
     if listed is None:
         listed = set().union(*(p.files for p in pages)) if pages else set()
     unlisted = sorted(f for f in code if f not in listed)
@@ -537,7 +555,7 @@ def run(
         else:
             try:
                 others = [p.title for p in pages if p is not page]
-                alone = not any(p is not page and p.files & set(relevant) for p in hit)
+                alone = not any(p is not page and p.files & set(relevant) for p in every_hit)
                 trail.files = tuple(relevant)
                 notes, changed = update_page(
                     page, change.about(relevant), diff, ask, others, not reviewed, alone, trail)
