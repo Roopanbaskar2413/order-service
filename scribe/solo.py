@@ -584,12 +584,21 @@ def own_copy() -> tuple[str, ...]:
     return ("scribe/",) if here else ()
 
 
+def empty(path: str) -> bool:
+    """Only blank lines and comments, like most __init__.py files. Nothing to write a page about."""
+    try:
+        with open(path, errors="replace") as handle:
+            return all(not line.strip() or line.lstrip().startswith(("#", "//")) for line in handle)
+    except OSError:
+        return False
+
+
 def source_files() -> list[str]:
     own = own_copy()
     return [
         f for f in git("ls-files", "-z").split("\0")
         if CODE.search(f) and not SKIP_DIRS.search(f) and not PRIVATE.search(f) and not f.startswith(own)
-        and not TEST_FILE.search(f)
+        and not TEST_FILE.search(f) and not empty(f)
         and Path(f).is_file() and not Path(f).is_symlink()
     ]
 

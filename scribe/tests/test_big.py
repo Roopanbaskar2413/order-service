@@ -95,6 +95,12 @@ def test_running_the_first_book_again_writes_what_was_left(repo, monkeypatch):
     assert "I can sign in." in git(work, "show", "origin/scribe/first-book:book/sign-in.md")
 
 
+def test_an_empty_file_gets_no_page(me):
+    commit(me, "__init__.py", "", "empty")
+    commit(me, "notes.py", "# only a note\n\n", "comment")
+    assert solo.source_files() == ["auth.py"]
+
+
 def test_solo_start_finishes_unwritten_pages(me):
     book = solo.Book()
     path = book.pages_dir / "login.md"
