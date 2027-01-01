@@ -34,7 +34,7 @@ def test_second_look_fixes_a_missed_line_and_drops_another_features_line():
         login = next(p for p in pages if p.path == LOGIN)
         step = line_of(login, "          password right?    -> token, good for 30 minutes by default")
         return json.dumps({
-            "inserts": [{"page": LOGIN, "after": step, "new": "          locked?  -> 423", "evidence": "LIMIT = 3"},
+            "inserts": [{"page": LOGIN, "after": step, "new": "          locked?  -> refused", "evidence": "LIMIT = 3"},
                         {"page": LOGIN, "after": step, "new": "made up", "evidence": "nothing like it"}],
             "wrong_feature": [{"page": LOGIN, "line": line_of(login, "- Orders can be doubled.")},
                               {"page": LOGIN, "line": line_of(login, "- There is no password reset or sign out.")}],
@@ -42,7 +42,7 @@ def test_second_look_fixes_a_missed_line_and_drops_another_features_line():
 
     result = run(pages, change(), model, reviewed=True)
     text = result.changed_pages[0].text
-    assert "locked?  -> 423" in text and "made up" not in text
+    assert "locked?  -> refused" in text and "made up" not in text
     assert "Orders can be doubled" not in text
     assert "There is no password reset" in text  # older lines are never removed this way
 

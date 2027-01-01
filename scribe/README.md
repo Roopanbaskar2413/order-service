@@ -36,6 +36,16 @@ Only people with write access can give commands. Forks can't.
 
 One run costs one AI call per affected page (at most 12), plus one that checks them all again.
 
+### How far to trust a page
+
+- Error names, status codes and messages in "Refused or fails when" are read from the code,
+  not written by the model (Python, JavaScript, TypeScript).
+- The first book is checked claim by claim. What can't be matched to a line of code is marked
+  "(not confirmed in the code)" and counted on the to-check list.
+- An update may not add an error name or a number that the change doesn't show.
+- A failure that a change removes, while a page still lists it, goes on the list.
+- None of this proves a sentence right. A person still reads it.
+
 ## Add it to another repository
 
 See [SETUP.md](SETUP.md). The repository gets its own copy of `scribe/`, so it needs nothing

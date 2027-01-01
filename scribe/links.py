@@ -8,15 +8,16 @@ import posixpath
 import re
 from pathlib import Path
 
+from scribe.facts import parsed
+
 JS = (".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte")
 JS_IMPORT = re.compile(r"""(?:from\s+|import\s*\(?\s*|require\(\s*)['"](\.{1,2}/[^'"]+)['"]""")
 LIMIT = 40
 
 
 def _python(path: str, source: str, known: set[str]) -> list[str]:
-    try:
-        tree = ast.parse(source)
-    except (SyntaxError, ValueError):
+    tree = parsed(source)
+    if tree is None:
         return []
 
     def find(module: str) -> str:

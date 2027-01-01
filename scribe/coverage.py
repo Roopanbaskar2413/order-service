@@ -168,8 +168,27 @@ def _split(path: str, block: list) -> list[list]:
     return parts
 
 
+def _sources(lines: list, side: str) -> dict:
+    """{imported name: where from} for the one-line Python and JavaScript imports on one side."""
+    found = {}
+    for sign, text, _ in lines:
+        if sign != side:
+            continue
+        python = re.match(r"\s*from\s+([\w.]+)\s+import\s+([\w., ]+)", text)
+        script = re.match(r"""\s*import\s+\{?([\w, ]+)\}?\s+from\s+['"]([^'"]+)['"]""", text)
+        module, names = (python.group(1), python.group(2)) if python else (
+            (script.group(2), script.group(1)) if script else ("", ""))
+        for name in names.split(","):
+            if name.strip():
+                found[name.split()[-1]] = module
+    return found
+
+
 def _trivial(path: str, lines: list) -> bool:
     """Only blank lines, comments, imports or lone brackets."""
+    was, now = _sources(lines, "-"), _sources(lines, "+")
+    if any(was[name] != now[name] for name in was.keys() & now.keys()):
+        return False  # the same name now comes from other code
     kind = _kind(path)
     comment = "#" if kind == ".py" else "//"
     imports = IMPORT.get(kind)

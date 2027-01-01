@@ -5,7 +5,7 @@ import os
 import re
 from dataclasses import dataclass, field, replace
 
-from scribe import coverage
+from scribe import coverage, facts
 from scribe.models import ModelError
 from scribe.pages import SECTIONS, Page, affected, plain
 
@@ -198,7 +198,13 @@ def apply_edits(
                 trail.refused.append((page.path, clean(new, 200)))
             continue
         at = page.find(edit)
-        if at is None:
+        unshown = new and diff is not None and at is not None and facts.names_not_shown(
+            new, f"{diff}\n{page.text.split(chr(10))[at]}")
+        if unshown:
+            notes.append(f"not applied, the change doesn't show {', '.join(unshown[:3])}: {shown!r}")
+            if trail:
+                trail.refused.append((page.path, clean(new, 200)))
+        elif at is None:
             notes.append(f"skipped an edit that did not match one line: {shown!r}")
         elif diff is not None and not fits(new, sections[at], edit.get("evidence"), diff):
             kept = clean(new or page.text.split("\n")[at], 100)
@@ -345,6 +351,10 @@ def apply_review(
         at = page.find(item)
         if at is not None and not fits(new, sections[at], item.get("evidence"), diff):
             notes.append(f"not applied on the second look: {clean(new or lines[at], 100)!r}")
+        elif at is not None and new and facts.names_not_shown(new, f"{diff}\n{lines[at]}"):
+            notes.append(f"not applied on the second look, the change doesn't show it all: {clean(new, 100)!r}")
+            if trail:
+                trail.refused.append((page.path, clean(new, 200)))
         elif at is not None:
             if new and lines[at].startswith("- ") and not new.startswith("- "):
                 new = f"- {new}"
@@ -355,6 +365,7 @@ def apply_review(
         at, new = number(item.get("after")), new_line(item.get("new"))
         if new and at is not None and at < len(lines) and ok[at] and lines[at].strip():
             if (proven(item.get("evidence"), diff) and fits(new, sections[at], item.get("evidence"), diff)
+                    and not facts.names_not_shown(new, diff)
                     and new.strip() not in (l.strip() for l in lines)):
                 if lines[at].startswith("- ") and not new.startswith("- "):
                     new = f"- {new}"
@@ -435,6 +446,11 @@ def update_page(
                 notes.append(f"not applied, nothing in the change proves it: {line[:100]!r}")
                 if trail:
                     trail.refused.append((page.path, line[:200]))
+            elif line and facts.names_not_shown(line, diff):
+                notes.append(f"not applied, the change doesn't show "
+                             f"{', '.join(facts.names_not_shown(line, diff)[:3])}: {line[:100]!r}")
+                if trail:
+                    trail.refused.append((page.path, line[:200]))
             elif line and item.get("section") == CLIENT_SECTION and JARGON.search(line):
                 notes.append(f"not applied, developer words: {line[:100]!r}")
                 if trail:
@@ -446,6 +462,11 @@ def update_page(
                         trail.wrote(page, item.get("evidence"), line)
 
     summary = clean(data.get("summary"))
+    if summary and facts.names_not_shown(summary, f"{diff}\n{change.note}\n{before}"):
+        notes.append(f"not applied, the change doesn't show all of: {summary[:100]!r}")
+        if trail:
+            trail.refused.append((page.path, summary[:200]))
+        summary = ""
     # When several pages list the changed file, a page that needed no edit gets no history
     # line: the change was most likely about one of the others.
     if summary and (done or (alone and proven(data.get("evidence"), diff))):
@@ -587,6 +608,11 @@ def run(
             result.complete = False
             result.report.append(f"Second look: could not check ({clean(error)})")
     account(result, pages, {f: d for f, d in code.items() if wanted(f)}, trail)
+    for page in pages:  # a failure the page still lists, that the code no longer has
+        for error, message, path in facts.gone(page.text, {f: d for f, d in code.items() if wanted(f)}):
+            result.gaps.append(coverage.Gap(
+                page.path, 0, f'{error} "{message}"'[:100] if message else error,
+                f"still on this page, but this change takes it out of {path}"))
     return result
 
 

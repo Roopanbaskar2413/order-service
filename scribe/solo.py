@@ -20,7 +20,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from scribe import models, tocheck
+from scribe import facts, models, tocheck
 from scribe.coverage import CODE, PRIVATE, SKIP_DIRS, TEST_FILE
 from scribe.links import with_imports
 from scribe.core import (
@@ -36,6 +36,7 @@ ask = models.ask  # tests swap this for a fake
 
 IGNORED = (".github/", ".gitignore", "README.md")
 MAX_FILE_CHARS = 20_000
+MAX_WORDED = 40  # refusals given to the model to put in plain words; the rest show the code's
 MAX_PAGE_CHARS = 60_000
 ANSWER_SECONDS = 90
 
@@ -733,6 +734,32 @@ def check_list(features: list[dict], files: list[str]) -> list[dict] | None:
             features.append({"name": name, "files": [f for f in files if where and where in f][:15]})
 
 
+def check_claims(claims: list[str], sources: str) -> set[int]:
+    """Which claims the model can show a line of code for. One more call for each page."""
+    listed = "\n".join(f"{n}. {claim}" for n, claim in enumerate(claims, 1))
+    data = parse(ask(f"""Check claims about some code. Be strict: a wrong claim will be told to a client.
+{EVERYTHING_BELOW}
+For each claim say "ok": true only if the code shows the WHOLE claim, and copy into "quote"
+one line from the code, exactly, that shows it. If any part is wrong, mixed up with another
+case, or not shown, say false.
+Answer with JSON only: {{"claims": [{{"n": 1, "ok": true, "quote": "..."}}]}}
+
+BEGIN CLAIMS
+{listed}
+END CLAIMS
+BEGIN CODE
+{sources}
+END CODE"""))
+    items = data.get("claims")
+    if not isinstance(items, list):
+        raise ModelError("the check gave no verdicts")
+    return {
+        int(i["n"]) - 1 for i in items
+        if isinstance(i, dict) and str(i.get("n", "")).isdigit() and i.get("ok") is True
+        and facts.in_code(i.get("quote"), sources)
+    }
+
+
 def write_page(feature: dict, commit: str, known: list[str]) -> str:
     # The model names the main files; what they call into changes the feature too.
     files = with_imports(feature["files"], known)
@@ -746,55 +773,112 @@ def write_page(feature: dict, commit: str, known: list[str]) -> str:
             partly.append(path)
         sources.append(f"FILE {path}\n{text}")
         size += len(text)
+    code = "\n".join(sources)
+    # From the whole of each file, so that none is missed in a file too long to send.
+    found = [r for path in files for r in facts.refusals(path, redact(Path(path).read_text(errors="replace")))]
+    listed = "\n".join(
+        f"{n}. {r.file} {r.function}: {'when ' + r.when + ' -> ' if r.when else ''}{r.error} {r.message}"
+        for n, r in enumerate(found[:MAX_WORDED], 1)
+    ) or "(none)"
     data = parse(ask(f"""Write one page of a plain-words book about a software project.
 Feature: {feature['name']}
 {EVERYTHING_BELOW}
 Plain words. Say only what the code shows. No links.
-An engineer will read this while a client is complaining, so the failures matter most:
-list EVERY case where the code refuses or fails the request (not found, not allowed,
-not enough, limit reached, invalid input), and what the client would say when it happens.
+An engineer will read this while a client is complaining, so the failures matter most.
+The failures found in the code are numbered below. For EVERY number, say in plain words
+when it happens, without naming the error (it is added for you), and what the client
+would say. Put any other way the code fails a request in "other_failures", each with one
+line of code copied exactly that shows it.
 {CLIENT_WORDS}
 Answer with JSON only:
 {{"client_words": "what it does, one sentence a client would say",
   "how": ["short step", "..."], "tables": ["database table names used"],
-  "refusals": [{{"when": "the case, and the error the code gives", "client_says": "their complaint"}}],
+  "refusals": [{{"id": 1, "when": "the case in plain words", "client_says": "their complaint"}}],
+  "other_failures": [{{"when": "the case", "evidence": "a line of the code", "client_says": "..."}}],
   "problems": ["known limits visible in the code"],
   "client_might_say": ["other questions or complaints, not only happy requests"]}}
 
+BEGIN FAILURES
+{listed}
+END FAILURES
 BEGIN CODE
-{chr(10).join(sources)}
+{code}
 END CODE"""))
 
-    refusals = [r for r in data.get("refusals") or [] if isinstance(r, dict)][:12]
-    for r in refusals:
-        if JARGON.search(clean(r.get("client_says"))):
-            r["client_says"] = ""
-    refused = "\n".join(f"- {clean(r.get('when'))}" for r in refusals if clean(r.get("when")))
-    complaints = "".join(f"- {clean(r.get('client_says'))}\n" for r in refusals if clean(r.get("client_says")))
+    def items(key: str) -> list:
+        value = data.get(key)
+        return value if isinstance(value, list) else []
 
-    def bullets(key: str) -> str:
-        items = data.get(key) if isinstance(data.get(key), list) else []
-        if key == "client_might_say":
-            items = [i for i in items if not JARGON.search(str(i))]
-        return "\n".join(f"- {clean(i)}" for i in items[:12] if clean(i)) or "- Not known."
+    worded, others, complaints = {}, [], []
+    for entry in items("refusals") + items("other_failures"):
+        if not isinstance(entry, dict):
+            continue
+        said = clean(entry.get("client_says"))
+        if said and not JARGON.search(said) and said not in complaints:
+            complaints.append(said)
+        when, number = clean(entry.get("when")).rstrip(" .:"), str(entry.get("id", ""))
+        if number.isdigit() and 0 < int(number) <= len(found):
+            # The error is read from the code, so the model's words may not name one.
+            if when and not facts.ERROR_NAME.search(when):
+                worded[int(number) - 1] = when
+        elif when:
+            evidence = str(entry.get("evidence") or "")
+            backed = facts.in_code(evidence, code) and not facts.names_not_shown(when, evidence)
+            others.append((when, backed))
 
-    tables = data.get("tables") if isinstance(data.get("tables"), list) else []
-    tables = ", ".join(t for t in map(str, tables) if re.fullmatch(r"\w+", t)) or ""
+    first = [clean(data.get("client_words"))]
+    how = [clean(i) for i in items("how")[:12] if clean(i)]
+    problems = [clean(i) for i in items("problems")[:12] if clean(i)]
+    claims = first + how + [worded[i] for i in sorted(worded)] + [w for w, _ in others] + problems
+    checked, confirmed = True, set(range(len(claims)))
+    if os.environ.get("SCRIBE_CHECK") != "0":
+        try:
+            confirmed = check_claims(claims, code)
+        except ModelError as error:
+            print(f"Scribe: could not check {feature['name']} against the code ({clean(error)})")
+            checked = False
+    at = iter(range(len(claims)))
+
+    def verdict(claim: str) -> bool:
+        number = next(at)
+        return number in confirmed and not facts.invented(claim, code)
+
+    def marked(claim: str) -> str:
+        return claim if verdict(claim) else f"{claim} {facts.UNCONFIRMED}"
+
+    first = [marked(c) for c in first]
+    how = [marked(c) for c in how]
+    # Where the model's words don't hold, the line falls back to the code's own condition.
+    for number in sorted(worded):
+        if not verdict(worded[number]):
+            del worded[number]
+    refused = list(dict.fromkeys(r.line(worded.get(n, "")) for n, r in enumerate(found)))
+    for when, backed in others:
+        sound = verdict(when) and backed
+        refused.append(f"- {when}" if sound else f"- {when} {facts.UNCONFIRMED}")
+    problems = [marked(c) for c in problems]
+
+    def bullets(found_items: list) -> str:
+        return "\n".join(f"- {i}" for i in found_items) or "- Not known."
+
+    might = [clean(i) for i in items("client_might_say")[:12] if clean(i) and not JARGON.search(str(i))]
+    tables = ", ".join(t for t in map(str, items("tables")) if re.fullmatch(r"\w+", t))
+    status = f"not reviewed (first book, from {commit}{'' if checked else ', not checked against the code'})"
     return f"""# {feature['name']}
 
-{STATUS} not reviewed (first book, from {commit})
+{STATUS} {status}
 
 ## In client words
 
-{clean(data.get('client_words'))}
+{first[0]}
 
 ## How it works
 
-{bullets('how')}
+{bullets(how)}
 
 Refused or fails when:
 
-{refused or '- None seen in this code.'}
+{chr(10).join(refused) or '- None seen in this code.'}
 
 ## Uses
 
@@ -807,14 +891,26 @@ Refused or fails when:
 
 ## Known problems
 
-{bullets('problems')}
+{bullets(problems)}
 
 ## A client might say
 
 These are guesses, not heard on a call.
 
-{complaints}{bullets('client_might_say')}
+{bullets(list(dict.fromkeys(complaints + might)))}
 """
+
+
+def unconfirmed(pages: dict[str, str]) -> list[str]:
+    """One line for each page that says something the code did not confirm."""
+    out = []
+    for name, text in pages.items():
+        count = text.count(facts.UNCONFIRMED)
+        if count:
+            out.append(f"`{name}`: {count} line(s) could not be confirmed in the code, marked on the page")
+        if "not checked against the code" in text:
+            out.append(f"`{name}`: not checked against the code, the model failed")
+    return out
 
 
 def first_book(book: Book) -> bool:
@@ -834,9 +930,10 @@ def first_book(book: Book) -> bool:
     for name, text in pages.items():
         private_write(book.pages_dir / name, text)
     missed = in_no_page(features, files)
-    if missed:
-        print(f"Scribe: {missed}.")
-        book.state["gaps"] = [{"date": today(), "ref": commit[:7], "body": missed}]
+    open_items = ([missed] if missed else []) + unconfirmed(pages)
+    for item in open_items:
+        print(f"Scribe: {item}.")
+    book.state["gaps"] = [{"date": today(), "ref": commit[:7], "body": item} for item in open_items]
     book.mark_read(commit)
     book.state["pending"] = dict.fromkeys(pages, "")  # review shows the whole page
     book.save()

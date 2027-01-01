@@ -47,5 +47,6 @@ jobs:
           github-token: ${{ github.token }}
           gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
           gemini-model: ${{ vars.SCRIBE_GEMINI_MODEL }}
+          check: ${{ vars.SCRIBE_CHECK }}
           max-pages: ${{ vars.SCRIBE_MAX_PAGES }}
           max-pages-per-change: ${{ vars.SCRIBE_MAX_PAGES_PER_CHANGE }}

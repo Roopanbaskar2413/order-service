@@ -67,6 +67,7 @@ def me(tmp_path, monkeypatch):
     commit(work, ".env", "PASSWORD=x\n", "env")
     git(work, "push", "-q", "origin", "main")
     monkeypatch.setenv("SCRIBE_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("SCRIBE_CHECK", "0")  # the claim check has its own tests
     monkeypatch.chdir(work)
     monkeypatch.setattr(solo, "ask", fake_model)
     monkeypatch.setattr(solo, "answer", Answers("yes", "yes"))

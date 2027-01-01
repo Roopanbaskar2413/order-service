@@ -291,8 +291,10 @@ def first_book(git, commit_and_push) -> str:
     for path, text in zip(names, pages.values()):
         Path(path).write_text(text)
     missed = "" if existing else solo.in_no_page(features, files)
-    if missed:
-        tocheck.save(commit, solo.today(), [missed])
+    written = {Path(path).name: text for path, text in zip(names, pages.values())}
+    open_items = ([missed] if missed else []) + solo.unconfirmed(written)
+    if open_items:
+        tocheck.save(commit, solo.today(), open_items)
     if len(unwritten) == len(features) and existing:
         return f"Nothing written: the model failed. {len(waiting)} page(s) still to write."
     commit_and_push(["book"], "Scribe: first book", branch, retry=False)

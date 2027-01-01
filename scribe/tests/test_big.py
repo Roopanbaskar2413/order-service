@@ -71,6 +71,7 @@ def test_writing_stops_asking_once_the_model_keeps_failing(monkeypatch):
 
 def test_running_the_first_book_again_writes_what_was_left(repo, monkeypatch):
     work, _ = repo
+    monkeypatch.setenv("SCRIBE_CHECK", "0")
     git(work, "rm", "-qr", "book")
     git(work, "commit", "-qm", "no book")
     git(work, "push", "-q", "origin", "main")

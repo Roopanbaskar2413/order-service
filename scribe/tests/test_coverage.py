@@ -274,6 +274,9 @@ def test_protected_main_keeps_the_work_on_a_branch(repo, monkeypatch, tmp_path, 
 
 
 def test_solo_keeps_the_list_until_you_have_read_it(me, monkeypatch, capsys):
+    book = solo.Book()
+    book.state["gaps"] = []  # the first book's own items are not what is tested here
+    book.save()
     commit(me, "auth.py", "LIMIT = 5\n\ndef refund():\n    return 1\n", "refunds")
     monkeypatch.setattr(solo, "ask", nothing)
     assert solo.main(["update"]) == 0

@@ -9,6 +9,9 @@ inputs:
     required: false
   gemini-model:
     required: false
+  check:
+    description: 0 skips checking first-book claims against the code.
+    required: false
   max-pages:
     description: Most pages in a first book (150 if not set).
     required: false
@@ -27,6 +30,7 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github-token }}
         GEMINI_API_KEY: ${{ inputs.gemini-api-key }}
         SCRIBE_GEMINI_MODEL: ${{ inputs.gemini-model }}
+        SCRIBE_CHECK: ${{ inputs.check }}
         SCRIBE_MAX_PAGES: ${{ inputs.max-pages }}
         SCRIBE_MAX_PAGES_PER_CHANGE: ${{ inputs.max-pages-per-change }}
         EVENT: ${{ github.event_name }}

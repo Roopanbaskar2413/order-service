@@ -39,8 +39,13 @@ Open pull requests as usual. Scribe commits its page edits to the branch and pos
   is right or complete. A person still has to read it.
 - A first book has at most 150 pages (variable `SCRIBE_MAX_PAGES`). Files in no page are
   counted on the list, and changes to them are listed, not written up.
-- The first book costs one AI call for each 200 files and one for each page. A project of
-  1,000 files can need about 150 calls. A free key allows far fewer in a day.
+- The first book costs one AI call for each 200 files and two for each page: one writes it,
+  one checks it against the code. A project of 1,000 files can need about 280 calls. A free
+  key allows far fewer in a day. A variable `SCRIBE_CHECK` set to `0` skips the check.
+- Error names, status codes and messages under "Refused or fails when" are read from the
+  code (Python, JavaScript and TypeScript). The model only puts them in plain words.
+- A line the check could not confirm ends "(not confirmed in the code)". The check is the
+  same model asked again, so it can be wrong in both directions. Read every page.
 - One change asks about at most 12 pages (`SCRIBE_MAX_PAGES_PER_CHANGE`), plus the second
   look. The other pages are named on the list.
 - On a large book, `/scribe ask` and `fix` read the 20 closest pages, and say so.
