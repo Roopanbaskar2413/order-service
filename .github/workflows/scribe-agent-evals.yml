@@ -1,0 +1,53 @@
+# Temporary: writes a first book for the public agent-evals repo and prints it. Never merge.
+name: Scribe on agent-evals (test)
+
+on:
+  push:
+    branches: [try-scribe-agent-evals]
+
+permissions:
+  contents: read
+
+jobs:
+  book:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Write the book
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SCRIBE_GEMINI_MODEL: ${{ vars.SCRIBE_GEMINI_MODEL }}
+          SCRIBE_MODELS: gemini
+          SCRIBE_MAX_PAGES: "12"   # keeps the run near 10 model calls
+        run: |
+          git clone -q --depth 1 https://github.com/Roopanbaskar2413/agent-evals "$RUNNER_TEMP/target"
+          cd "$RUNNER_TEMP/target"
+          python -u -I - <<'PY'
+          import os, sys
+          sys.path.insert(0, os.environ["GITHUB_WORKSPACE"])
+          from scribe import models, solo
+
+          calls = []
+          def counted(prompt):
+              calls.append(len(prompt))
+              return models.ask(prompt)
+          solo.ask = counted
+
+          files = solo.source_files()
+          commit = solo.git("rev-parse", "--short", "HEAD")
+          print(f"agent-evals {commit}: sending {len(files)} code files and the README")
+          print("\n".join(files))
+          features = solo.list_features(files)
+          pages, unwritten = solo.write_pages(features, commit, files)
+          for name, text in pages.items():
+              print(f"\n=================== {name} ===================\n{text}")
+          print("MODEL CALLS:", len(calls))
+          print("NOT WRITTEN:", unwritten or "none")
+          print("IN NO PAGE:", solo.in_no_page(features, files) or "none")
+          PY
