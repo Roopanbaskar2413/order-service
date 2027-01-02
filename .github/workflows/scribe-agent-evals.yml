@@ -11,7 +11,7 @@ permissions:
 jobs:
   book:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,7 +24,8 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           SCRIBE_GEMINI_MODEL: ${{ vars.SCRIBE_GEMINI_MODEL }}
           SCRIBE_MODELS: gemini
-          SCRIBE_MAX_PAGES: "12"   # keeps the run near 10 model calls
+          SCRIBE_MAX_PAGES: "8"    # keeps the run near 15 model calls
+          SCRIBE_TRIES: "2"
         run: |
           git clone -q --depth 1 https://github.com/Roopanbaskar2413/agent-evals "$RUNNER_TEMP/target"
           cd "$RUNNER_TEMP/target"
@@ -36,7 +37,12 @@ jobs:
           calls = []
           def counted(prompt):
               calls.append(len(prompt))
-              return models.ask(prompt)
+              answer = models.ask(prompt)
+              # Every answer, so the check's verdicts can be read afterwards.
+              kind = "CHECK" if prompt.startswith("Check claims") else "ANSWER"
+              claims = prompt.split("BEGIN CLAIMS")[1].split("END CLAIMS")[0] if kind == "CHECK" else ""
+              print(f"<<<{kind} {len(calls)}{claims}>>>\n{answer}\n<<<END {kind}>>>")
+              return answer
           solo.ask = counted
 
           files = solo.source_files()
@@ -50,4 +56,5 @@ jobs:
           print("MODEL CALLS:", len(calls))
           print("NOT WRITTEN:", unwritten or "none")
           print("IN NO PAGE:", solo.in_no_page(features, files) or "none")
+          print("NOT CONFIRMED:", solo.unconfirmed(pages) or "none")
           PY
