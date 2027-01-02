@@ -25,7 +25,7 @@ jobs:
           SCRIBE_GEMINI_MODEL: ${{ vars.SCRIBE_GEMINI_MODEL }}
           SCRIBE_MODELS: gemini
           SCRIBE_MAX_PAGES: "8"    # keeps the run near 15 model calls
-          SCRIBE_TRIES: "2"
+          SCRIBE_TRIES: "3"
         run: |
           git clone -q --depth 1 https://github.com/Roopanbaskar2413/agent-evals "$RUNNER_TEMP/target"
           cd "$RUNNER_TEMP/target"
