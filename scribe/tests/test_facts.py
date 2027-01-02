@@ -71,7 +71,7 @@ def write(me, monkeypatch, answer, verdicts):
         if prompt.startswith("Check claims"):
             listed = prompt.split("BEGIN CLAIMS\n")[1].split("\nEND CLAIMS")[0].split("\n")
             return json.dumps({"claims": [
-                {"n": n, "ok": True, "quote": q} for n, claim in (line.split(". ", 1) for line in listed)
+                {"n": n, "ok": True, "quotes": q if isinstance(q, list) else [q]} for n, claim in (line.split(". ", 1) for line in listed)
                 for word, q in verdicts.items() if word in claim]})
         return json.dumps(answer)
 
@@ -106,6 +106,14 @@ def test_claims_the_code_does_not_show_are_marked(me, monkeypatch):
     assert f"ConnectionError {facts.UNCONFIRMED}" in text
     assert "- Only reads.\n" in text
     assert "could not be confirmed" in solo.unconfirmed({"queries.md": text})[0]
+
+
+def test_a_claim_may_rest_on_several_lines_but_each_must_be_real(me, monkeypatch):
+    real = ['if not sql.startswith("SELECT"):', "return go(sql)"]
+    text = write(me, monkeypatch, {"how": ["Refuses writes, then runs.", "Logs it, then runs."]},
+                 {"Refuses": real + [")"], "Logs": ["return go(sql)", "log.info(sql)"]})
+    assert "- Refuses writes, then runs.\n" in text
+    assert f"- Logs it, then runs. {facts.UNCONFIRMED}" in text
 
 
 def test_a_check_that_fails_is_said_on_the_page(me, monkeypatch):

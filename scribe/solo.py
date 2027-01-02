@@ -735,14 +735,15 @@ def check_list(features: list[dict], files: list[str]) -> list[dict] | None:
 
 
 def check_claims(claims: list[str], sources: str) -> set[int]:
-    """Which claims the model can show a line of code for. One more call for each page."""
+    """Which claims the model can show lines of code for. One more call for each page."""
     listed = "\n".join(f"{n}. {claim}" for n, claim in enumerate(claims, 1))
     data = parse(ask(f"""Check claims about some code. Be strict: a wrong claim will be told to a client.
 {EVERYTHING_BELOW}
-For each claim say "ok": true only if the code shows the WHOLE claim, and copy into "quote"
-one line from the code, exactly, that shows it. If any part is wrong, mixed up with another
-case, or not shown, say false.
-Answer with JSON only: {{"claims": [{{"n": 1, "ok": true, "quote": "..."}}]}}
+A claim in plain words often sums up several lines, so read all of the code before you judge.
+Say "ok": true when the code, taken together, shows every part of the claim, and copy into
+"quotes" the few lines (1 to 6) that show it, each exactly as written. If any part is wrong,
+mixed up with another case, or not shown anywhere, say false.
+Answer with JSON only: {{"claims": [{{"n": 1, "ok": true, "quotes": ["...", "..."]}}]}}
 
 BEGIN CLAIMS
 {listed}
@@ -753,10 +754,18 @@ END CODE"""))
     items = data.get("claims")
     if not isinstance(items, list):
         raise ModelError("the check gave no verdicts")
+
+    def shown(entry: dict) -> bool:
+        quotes = entry.get("quotes")
+        if not isinstance(quotes, list):
+            return False
+        # A lone bracket or "else:" proves nothing either way; every other line must be real.
+        real = [q for q in quotes if len(facts.squash(q)) >= 6]
+        return bool(real) and all(facts.in_code(q, sources) for q in real)
+
     return {
         int(i["n"]) - 1 for i in items
-        if isinstance(i, dict) and str(i.get("n", "")).isdigit() and i.get("ok") is True
-        and facts.in_code(i.get("quote"), sources)
+        if isinstance(i, dict) and str(i.get("n", "")).isdigit() and i.get("ok") is True and shown(i)
     }
 
 
